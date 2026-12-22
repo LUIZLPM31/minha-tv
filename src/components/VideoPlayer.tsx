@@ -5,15 +5,34 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Gauge,
   Heart,
   Loader2,
   Play,
   RefreshCw,
-  ShieldAlert
+  ShieldAlert,
+  SlidersHorizontal
 } from 'lucide-react'
 import { Channel, buildProxyUrl, copyText, getInitials, isLikelyHlsUrl } from '../lib/m3u'
 
 type PlayerState = 'idle' | 'loading' | 'playing' | 'unsupported' | 'error'
+
+type QualityOption = {
+  index: number
+  label: string
+  height: number
+  bitrate: number
+}
+
+const ANTI_STUTTER_KEY = 'minha-tv:anti-stutter'
+
+function loadAntiStutter(): boolean {
+  try {
+    return localStorage.getItem(ANTI_STUTTER_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
 
 type VideoPlayerProps = {
   channel: Channel | null
@@ -36,10 +55,23 @@ export function VideoPlayer({
   const [retryToken, setRetryToken] = useState(0)
   const [copiedKey, setCopiedKey] = useState<'channel' | null>(null)
   const [logoError, setLogoError] = useState(false)
+  const [antiStutter, setAntiStutter] = useState<boolean>(loadAntiStutter)
+  const [qualityLevels, setQualityLevels] = useState<QualityOption[]>([])
+  const [selectedLevel, setSelectedLevel] = useState<number>(-1)
 
   useEffect(() => {
     setLogoError(false)
+    setQualityLevels([])
+    setSelectedLevel(-1)
   }, [channel?.id])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ANTI_STUTTER_KEY, antiStutter ? 'true' : 'false')
+    } catch {
+      // ignore storage errors
+    }
+  }, [antiStutter])
 
   useEffect(() => {
     const video = videoRef.current
@@ -73,6 +105,8 @@ export function VideoPlayer({
       setIsBuffering(false)
       setUsingProxy(false)
       setErrorMsg('')
+      setQualityLevels([])
+      setSelectedLevel(-1)
       return
     }
 
@@ -82,6 +116,8 @@ export function VideoPlayer({
     setStatus('loading')
     setIsBuffering(false)
     setErrorMsg('')
+    setQualityLevels([])
+    setSelectedLevel(-1)
 
     const handlePlaying = () => {
       if (!cancelled) {
@@ -126,11 +162,11 @@ export function VideoPlayer({
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
-          maxBufferLength: 30,
-          maxMaxBufferLength: 60,
+          maxBufferLength: antiStutter ? 60 : 30,
+          maxMaxBufferLength: antiStutter ? 90 : 60,
           backBufferLength: 20,
-          liveSyncDurationCount: 4,
-          liveMaxLatencyDurationCount: 12,
+          liveSyncDurationCount: antiStutter ? 6 : 4,
+          liveMaxLatencyDurationCount: antiStutter ? 16 : 12,
           manifestLoadingTimeOut: 15000,
           levelLoadingTimeOut: 15000,
           fragLoadingTimeOut: 20000,
@@ -145,6 +181,44 @@ export function VideoPlayer({
 
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           if (cancelled) return
+
+          const rawLevels: QualityOption[] = hls.levels.map((level, index) => ({
+            index,
+            height: level.height || 0,
+            bitrate: level.bitrate || 0,
+            label: level.height
+              ? `${level.height}p`
+              : level.bitrate
+                ? `${Math.round(level.bitrate / 1000)} kbps`
+                : `Nível ${index + 1}`
+          }))
+
+          const dedupedMap = new Map<string, QualityOption>()
+          for (const opt of rawLevels) {
+            const existing = dedupedMap.get(opt.label)
+            if (!existing || opt.bitrate < existing.bitrate) {
+              dedupedMap.set(opt.label, opt)
+            }
+          }
+
+          const sortedLevels = Array.from(dedupedMap.values()).sort((a, b) => {
+            if (a.height !== b.height) return a.height - b.height
+            return a.bitrate - b.bitrate
+          })
+
+          setQualityLevels(sortedLevels)
+
+          if (antiStutter && sortedLevels.length > 1) {
+            const lowest = sortedLevels[0]
+            hls.autoLevelCapping = lowest.index
+            hls.currentLevel = lowest.index
+            setSelectedLevel(lowest.index)
+          } else {
+            hls.autoLevelCapping = -1
+            hls.currentLevel = -1
+            setSelectedLevel(-1)
+          }
+
           video
             .play()
             .then(() => {
@@ -216,10 +290,10 @@ export function VideoPlayer({
         {
           enableWorker: true,
           enableStashBuffer: true,
-          stashInitialSize: 512,
+          stashInitialSize: antiStutter ? 1536 : 512,
           liveBufferLatencyChasing: false,
           autoCleanupSourceBuffer: true,
-          autoCleanupMaxBackwardDuration: 20,
+          autoCleanupMaxBackwardDuration: antiStutter ? 30 : 20,
           autoCleanupMinBackwardDuration: 10,
           fixAudioTimestampGap: true,
           lazyLoad: false
@@ -269,7 +343,7 @@ export function VideoPlayer({
       video.removeEventListener('error', handleNativeError)
       destroyPlayers()
     }
-  }, [channel, retryToken])
+  }, [channel, retryToken, antiStutter])
 
   // Watchdog suave para destravar pausas em streams ao vivo (MPEG-TS / HLS)
   useEffect(() => {
@@ -329,6 +403,21 @@ export function VideoPlayer({
       window.clearInterval(interval)
     }
   }, [channel, status, retryToken])
+
+  const handleQualityChange = (value: string) => {
+    const levelIndex = Number(value)
+    setSelectedLevel(levelIndex)
+    const hls = hlsRef.current
+    if (!hls) return
+
+    if (levelIndex < 0) {
+      hls.autoLevelCapping = -1
+      hls.currentLevel = -1
+    } else {
+      hls.autoLevelCapping = levelIndex
+      hls.currentLevel = levelIndex
+    }
+  }
 
   const handleCopy = async (key: 'channel', text: string) => {
     const ok = await copyText(text)
@@ -437,81 +526,123 @@ export function VideoPlayer({
       </div>
 
       {channel && (
-        <div className="flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-stone-200 bg-stone-100 text-xs font-bold text-stone-600">
-              {channel.logo && !logoError ? (
-                <img
-                  src={channel.logo}
-                  alt={channel.name}
-                  className="h-full w-full object-contain p-1"
-                  onError={() => setLogoError(true)}
-                />
-              ) : (
-                getInitials(channel.name)
-              )}
+        <div className="space-y-3 px-4 py-3.5 sm:px-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-stone-200 bg-stone-100 text-xs font-bold text-stone-600">
+                {channel.logo && !logoError ? (
+                  <img
+                    src={channel.logo}
+                    alt={channel.name}
+                    className="h-full w-full object-contain p-1"
+                    onError={() => setLogoError(true)}
+                  />
+                ) : (
+                  getInitials(channel.name)
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="truncate text-base font-bold text-stone-900 sm:text-lg">
+                    {channel.name}
+                  </h2>
+                  {status === 'playing' && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                      AO VIVO
+                    </span>
+                  )}
+                  {usingProxy && (
+                    <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                      Via Proxy
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
+                  <span className="truncate">{channel.group}</span>
+                  {channel.quality && (
+                    <span className="rounded-md bg-orange-100/80 px-1.5 py-0.5 text-[11px] font-medium text-orange-800">
+                      {channel.quality}
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-base font-bold text-stone-900 sm:text-lg">
-                  {channel.name}
-                </h2>
-                {status === 'playing' && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                    AO VIVO
-                  </span>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRetryToken(prev => prev + 1)}
+                title="Reconectar canal"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-stone-100/80 text-stone-600 transition-all duration-300 ease-in-out hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              >
+                <RefreshCw className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCopy('channel', channel.url)}
+                title="Copiar link do canal"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-stone-100/80 text-stone-600 transition-all duration-300 ease-in-out hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus:ring-2 focus:ring-rose-500"
+              >
+                {copiedKey === 'channel' ? (
+                  <Check className="h-4 w-4 text-emerald-600" />
+                ) : (
+                  <Copy className="h-4 w-4" />
                 )}
-                {usingProxy && (
-                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
-                    Via Proxy
-                  </span>
-                )}
-              </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
-                <span className="truncate">{channel.group}</span>
-                {channel.quality && (
-                  <span className="rounded-md bg-orange-100/80 px-1.5 py-0.5 text-[11px] font-medium text-orange-800">
-                    {channel.quality}
-                  </span>
-                )}
-              </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(channel)}
+                title={isFavorite ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
+                className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-all duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-rose-500 ${
+                  isFavorite
+                    ? 'border-rose-200 bg-rose-50 text-rose-600'
+                    : 'border-stone-200 bg-stone-100/80 text-stone-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600'
+                }`}
+              >
+                <Heart className={`h-4 w-4 ${isFavorite ? 'fill-rose-600' : ''}`} />
+              </button>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 border-t border-stone-200/70 pt-2.5">
             <button
               type="button"
-              onClick={() => setRetryToken(prev => prev + 1)}
-              title="Reconectar canal"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-stone-100/80 text-stone-600 transition-all duration-300 ease-in-out hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-            >
-              <RefreshCw className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCopy('channel', channel.url)}
-              title="Copiar link do canal"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-stone-100/80 text-stone-600 transition-all duration-300 ease-in-out hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus:ring-2 focus:ring-rose-500"
-            >
-              {copiedKey === 'channel' ? (
-                <Check className="h-4 w-4 text-emerald-600" />
-              ) : (
-                <Copy className="h-4 w-4" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => onToggleFavorite(channel)}
-              title={isFavorite ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
-              className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-all duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-rose-500 ${
-                isFavorite
-                  ? 'border-rose-200 bg-rose-50 text-rose-600'
-                  : 'border-stone-200 bg-stone-100/80 text-stone-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600'
+              onClick={() => setAntiStutter(prev => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-amber-500 ${
+                antiStutter
+                  ? 'border-amber-300 bg-amber-100 text-amber-900 shadow-sm'
+                  : 'border-stone-200 bg-stone-100/80 text-stone-600 hover:border-amber-200 hover:bg-amber-50 hover:text-amber-800'
               }`}
             >
-              <Heart className={`h-4 w-4 ${isFavorite ? 'fill-rose-600' : ''}`} />
+              <Gauge className="h-3.5 w-3.5" />
+              Anti-trava {antiStutter ? 'ativo' : ''}
             </button>
+
+            {qualityLevels.length > 1 ? (
+              <label className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-100/80 px-3 py-1 text-xs font-medium text-stone-700 transition-all duration-300 ease-in-out focus-within:border-rose-300 focus-within:ring-2 focus-within:ring-rose-500/20">
+                <SlidersHorizontal className="h-3.5 w-3.5 text-stone-500" />
+                <span className="sr-only">Qualidade de vídeo</span>
+                <select
+                  value={selectedLevel}
+                  onChange={event => handleQualityChange(event.target.value)}
+                  className="bg-transparent py-0.5 text-xs font-semibold text-stone-800 focus:outline-none"
+                >
+                  <option value={-1}>Auto</option>
+                  {qualityLevels.map(level => (
+                    <option key={level.index} value={level.index}>
+                      {level.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              antiStutter && (
+                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                  Buffer 3x
+                </span>
+              )
+            )}
           </div>
         </div>
       )}
