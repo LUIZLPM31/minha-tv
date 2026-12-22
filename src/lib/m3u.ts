@@ -116,6 +116,23 @@ export function parseM3U(content: string): Channel[] {
   return channels
 }
 
+export const PROXY_URL = 'https://minha-tv-proxy.pedidoagil.workers.dev/stream'
+
+export function isLikelyHlsUrl(url: string): boolean {
+  return /\.m3u8(\?|$)/i.test(url) || url.includes('plu-')
+}
+
+export function buildProxyUrl(channel: Channel): string {
+  const params = new URLSearchParams({ url: channel.url })
+  if (channel.referrer) {
+    params.set('ref', channel.referrer)
+  }
+  if (channel.userAgent) {
+    params.set('ua', channel.userAgent)
+  }
+  return `${PROXY_URL}?${params.toString()}`
+}
+
 export function getInitials(name: string): string {
   const words = name
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')

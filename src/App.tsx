@@ -142,7 +142,7 @@ function ChannelCard({
                   : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200/70'
               }`}
             >
-              {channel.isHttps ? 'HTTPS' : 'App IPTV'}
+              {channel.isHttps ? 'HTTPS' : 'Proxy'}
             </span>
           </div>
         </div>
@@ -187,7 +187,7 @@ export default function App() {
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedGroup, setSelectedGroup] = useState('Todos')
-  const [onlyHttps, setOnlyHttps] = useState(true)
+  const [onlyHttps, setOnlyHttps] = useState(false)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   const [linksModalOpen, setLinksModalOpen] = useState(false)
 
@@ -380,9 +380,9 @@ export default function App() {
                 link no Chrome ou Safari e toque em{' '}
                 <span className="font-medium text-rose-700">Adicionar à tela inicial</span> para
                 usar como aplicativo. Canais marcados como{' '}
-                <span className="font-medium text-amber-800">App IPTV</span> usam HTTP e funcionam
-                melhor colando o link <span className="font-medium">.m3u</span> no VLC, Televizo
-                ou TiviMate.
+                <span className="font-medium text-amber-800">Proxy</span> agora tocam direto no
+                navegador (Chrome, Edge e Android) via proxy seguro. No iPhone ou Smart TV, cole o
+                link <span className="font-medium">.m3u</span> no VLC, Televizo ou TiviMate.
               </p>
             </div>
           </section>
@@ -474,7 +474,7 @@ export default function App() {
                   }`}
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  Só navegador (HTTPS)
+                  Só direto (HTTPS)
                 </button>
                 <span className="text-xs font-medium text-stone-500">
                   {filteredChannels.length} canal(is)
@@ -525,7 +525,7 @@ export default function App() {
                   onClick={() => setOnlyHttps(false)}
                   className="shrink-0 rounded-full bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-stone-50 shadow-sm transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
                 >
-                  Mostrar todos (HTTPS + App IPTV)
+                  Mostrar todos (HTTPS + Proxy)
                 </button>
               </div>
             )}

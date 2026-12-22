@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from 'react'
 import Hls from 'hls.js'
+import mpegts from 'mpegts.js'
 import {
   AlertTriangle,
   Check,
@@ -11,9 +12,9 @@ import {
   ShieldAlert,
   Tv
 } from 'lucide-react'
-import { Channel, copyText, getInitials } from '../lib/m3u'
+import { Channel, buildProxyUrl, copyText, getInitials, isLikelyHlsUrl } from '../lib/m3u'
 
-type PlayerState = 'idle' | 'loading' | 'playing' | 'mixed-content' | 'error'
+type PlayerState = 'idle' | 'loading' | 'playing' | 'unsupported' | 'error'
 
 type VideoPlayerProps = {
   channel: Channel | null
@@ -32,7 +33,9 @@ export function VideoPlayer({
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const hlsRef = useRef<Hls | null>(null)
+  const mpegtsRef = useRef<mpegts.Player | null>(null)
   const [status, setStatus] = useState<PlayerState>('idle')
+  const [usingProxy, setUsingProxy] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string>('')
   const [retryToken, setRetryToken] = useState(0)
   const [copiedKey, setCopiedKey] = useState<'channel' | 'playlist' | null>(null)
@@ -44,107 +47,196 @@ export function VideoPlayer({
 
   useEffect(() => {
     const video = videoRef.current
-    if (hlsRef.current) {
-      hlsRef.current.destroy()
-      hlsRef.current = null
+
+    const destroyPlayers = () => {
+      if (hlsRef.current) {
+        try {
+          hlsRef.current.destroy()
+        } catch {
+          // ignore cleanup errors
+        }
+        hlsRef.current = null
+      }
+      if (mpegtsRef.current) {
+        try {
+          mpegtsRef.current.pause()
+          mpegtsRef.current.unload()
+          mpegtsRef.current.detachMediaElement()
+          mpegtsRef.current.destroy()
+        } catch {
+          // ignore cleanup errors
+        }
+        mpegtsRef.current = null
+      }
     }
+
+    destroyPlayers()
 
     if (!channel || !video) {
       setStatus('idle')
+      setUsingProxy(false)
       setErrorMsg('')
       return
     }
 
-    const pageIsHttps = window.location.protocol === 'https:'
-    if (pageIsHttps && !channel.isHttps) {
-      video.removeAttribute('src')
-      video.load()
-      setStatus('mixed-content')
-      setErrorMsg('Este canal transmite via HTTP (sem SSL). Navegadores modernos bloqueiam HTTP dentro de sites HTTPS.')
-      return
-    }
+    let cancelled = false
+    let proxyAttempted = false
 
     setStatus('loading')
     setErrorMsg('')
 
     const handlePlaying = () => {
-      setStatus('playing')
+      if (!cancelled) {
+        setStatus('playing')
+      }
     }
 
     const handleNativeError = () => {
+      if (cancelled) return
       setStatus('error')
-      setErrorMsg('Não foi possível abrir este canal no navegador (pode estar offline ou bloquear acesso web via CORS).')
+      setErrorMsg(
+        'Não foi possível abrir este canal no navegador (pode estar offline ou usar codec não suportado). Tente copiar o link para o VLC ou Televizo!'
+      )
     }
 
     video.addEventListener('playing', handlePlaying)
+    video.addEventListener('loadeddata', handlePlaying)
     video.addEventListener('canplay', handlePlaying)
 
-    const isLikelyHls = /\.m3u8(\?|$)/i.test(channel.url) || channel.url.includes('plu-')
+    const startHls = (targetUrl: string, isProxy: boolean) => {
+      if (cancelled) return
+      destroyPlayers()
+      setUsingProxy(isProxy)
 
-    if (Hls.isSupported() && (isLikelyHls || !video.canPlayType('application/vnd.apple.mpegurl'))) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        maxBufferLength: 20,
-        manifestLoadingTimeOut: 12000,
-        levelLoadingTimeOut: 12000
-      })
-      hlsRef.current = hls
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: true,
+          maxBufferLength: 20,
+          manifestLoadingTimeOut: 15000,
+          levelLoadingTimeOut: 15000
+        })
+        hlsRef.current = hls
 
-      hls.loadSource(channel.url)
-      hls.attachMedia(video)
+        hls.loadSource(targetUrl)
+        hls.attachMedia(video)
 
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (cancelled) return
+          video
+            .play()
+            .then(() => {
+              if (!cancelled) setStatus('playing')
+            })
+            .catch(() => {
+              if (!cancelled) setStatus('playing')
+            })
+        })
+
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (cancelled || !data.fatal) return
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError()
+            return
+          }
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !isProxy && !proxyAttempted) {
+            proxyAttempted = true
+            startHls(buildProxyUrl(channel), true)
+            return
+          }
+          destroyPlayers()
+          setStatus('error')
+          setErrorMsg(
+            'A emissora recusou o sinal no navegador (pode estar offline, com bloqueio regional ou codec incompatível). Tente abrir no VLC ou Televizo!'
+          )
+        })
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = targetUrl
+        video.addEventListener('error', handleNativeError)
         video
           .play()
-          .then(() => setStatus('playing'))
-          .catch(() => {
-            setStatus('playing')
+          .then(() => {
+            if (!cancelled) setStatus('playing')
           })
+          .catch(() => {
+            if (!cancelled) setStatus('playing')
+          })
+      } else {
+        setStatus('unsupported')
+        setErrorMsg(
+          'Seu navegador não oferece suporte nativo para este formato. Use o link abaixo no VLC ou Televizo.'
+        )
+      }
+    }
+
+    const startMpegTs = (targetUrl: string, isProxy: boolean) => {
+      if (cancelled) return
+      destroyPlayers()
+      setUsingProxy(isProxy)
+
+      if (!mpegts.isSupported()) {
+        setStatus('unsupported')
+        setErrorMsg(
+          'O Safari no iPhone não suporta streams MPEG-TS direto no navegador. Copie o link abaixo para assistir no VLC ou em um app IPTV!'
+        )
+        return
+      }
+
+      const player = mpegts.createPlayer(
+        {
+          type: 'mpegts',
+          isLive: true,
+          url: targetUrl
+        },
+        {
+          enableWorker: true,
+          enableStashBuffer: false,
+          stashInitialSize: 128,
+          liveBufferLatencyChasing: true,
+          liveBufferLatencyMaxLatency: 4,
+          liveBufferLatencyMinRemain: 1
+        }
+      )
+      mpegtsRef.current = player
+
+      player.attachMediaElement(video)
+      player.load()
+
+      player.on(mpegts.Events.ERROR, () => {
+        if (cancelled) return
+        destroyPlayers()
+        setStatus('error')
+        setErrorMsg(
+          'Falha ao reproduzir o stream MPEG-TS neste navegador (o canal pode estar instável ou offline). Tente novamente ou abra no VLC/Televizo!'
+        )
       })
 
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError()
-          return
-        }
-        hls.destroy()
-        hlsRef.current = null
-        setStatus('error')
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          setErrorMsg(
-            'A emissora recusou o sinal no navegador (bloqueio CORS, geolocalização ou stream fora do ar). Tente abrir no VLC ou Televizo!'
-          )
-        } else {
-          setErrorMsg('Formato de vídeo não suportado pelo navegador. Use o botão abaixo para abrir em um app IPTV.')
-        }
-      })
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = channel.url
-      video.addEventListener('error', handleNativeError)
-      video
-        .play()
-        .then(() => setStatus('playing'))
-        .catch(() => {
+      Promise.resolve(player.play()).catch(() => {
+        if (!cancelled) {
           setStatus('playing')
-        })
-    } else {
-      video.src = channel.url
-      video.addEventListener('error', handleNativeError)
-      video.play().catch(() => {
-        setStatus('playing')
+        }
       })
     }
 
+    const isHls = isLikelyHlsUrl(channel.url)
+    if (isHls) {
+      if (channel.isHttps) {
+        startHls(channel.url, false)
+      } else {
+        proxyAttempted = true
+        startHls(buildProxyUrl(channel), true)
+      }
+    } else {
+      startMpegTs(buildProxyUrl(channel), true)
+    }
+
     return () => {
+      cancelled = true
       video.removeEventListener('playing', handlePlaying)
+      video.removeEventListener('loadeddata', handlePlaying)
       video.removeEventListener('canplay', handlePlaying)
       video.removeEventListener('error', handleNativeError)
-      if (hlsRef.current) {
-        hlsRef.current.destroy()
-        hlsRef.current = null
-      }
+      destroyPlayers()
     }
   }, [channel, retryToken])
 
@@ -176,8 +268,8 @@ export function VideoPlayer({
             </div>
             <h2 className="text-xl font-bold tracking-tight">Escolha um canal para assistir</h2>
             <p className="mt-2 max-w-sm text-sm text-stone-300 leading-relaxed">
-              Toque em qualquer canal da lista abaixo para abrir aqui no navegador, ou copie o link
-              <span className="font-semibold text-rose-300"> .m3u</span> para assistir em apps IPTV.
+              Toque em qualquer canal da lista abaixo para assistir direto no navegador, ou copie o
+              link <span className="font-semibold text-rose-300">.m3u</span> para apps IPTV.
             </p>
             <button
               type="button"
@@ -193,16 +285,18 @@ export function VideoPlayer({
         {channel && status === 'loading' && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-stone-900/75 text-stone-100 backdrop-blur-[2px]">
             <Loader2 className="h-9 w-9 animate-spin text-rose-400" />
-            <p className="mt-3 text-sm font-medium text-stone-200">Conectando ao sinal...</p>
+            <p className="mt-3 text-sm font-medium text-stone-200">
+              {usingProxy ? 'Conectando via proxy seguro...' : 'Conectando ao sinal...'}
+            </p>
           </div>
         )}
 
-        {channel && status === 'mixed-content' && (
+        {channel && status === 'unsupported' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-stone-900 to-amber-950/70 px-5 py-4 text-center text-stone-100">
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30">
               <ShieldAlert className="h-6 w-6" />
             </div>
-            <h3 className="text-base font-bold sm:text-lg">Canal exclusivo para App IPTV</h3>
+            <h3 className="text-base font-bold sm:text-lg">Formato não suportado neste navegador</h3>
             <p className="mt-1.5 max-w-md text-xs text-stone-300 leading-relaxed sm:text-sm">
               {errorMsg}
             </p>
@@ -296,17 +390,17 @@ export function VideoPlayer({
                     AO VIVO
                   </span>
                 )}
+                {usingProxy && (
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+                    Via Proxy
+                  </span>
+                )}
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
                 <span className="truncate">{channel.group}</span>
                 {channel.quality && (
                   <span className="rounded-md bg-orange-100/80 px-1.5 py-0.5 text-[11px] font-medium text-orange-800">
                     {channel.quality}
-                  </span>
-                )}
-                {!channel.isHttps && (
-                  <span className="rounded-md bg-amber-100/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
-                    App IPTV (HTTP)
                   </span>
                 )}
               </div>
