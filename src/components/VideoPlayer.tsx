@@ -35,6 +35,7 @@ export function VideoPlayer({
   const hlsRef = useRef<Hls | null>(null)
   const mpegtsRef = useRef<mpegts.Player | null>(null)
   const [status, setStatus] = useState<PlayerState>('idle')
+  const [isBuffering, setIsBuffering] = useState(false)
   const [usingProxy, setUsingProxy] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string>('')
   const [retryToken, setRetryToken] = useState(0)
@@ -74,6 +75,7 @@ export function VideoPlayer({
 
     if (!channel || !video) {
       setStatus('idle')
+      setIsBuffering(false)
       setUsingProxy(false)
       setErrorMsg('')
       return
@@ -83,17 +85,32 @@ export function VideoPlayer({
     let proxyAttempted = false
 
     setStatus('loading')
+    setIsBuffering(false)
     setErrorMsg('')
 
     const handlePlaying = () => {
       if (!cancelled) {
         setStatus('playing')
+        setIsBuffering(false)
+      }
+    }
+
+    const handleTimeUpdate = () => {
+      if (!cancelled) {
+        setIsBuffering(false)
+      }
+    }
+
+    const handleWaiting = () => {
+      if (!cancelled) {
+        setIsBuffering(true)
       }
     }
 
     const handleNativeError = () => {
       if (cancelled) return
       setStatus('error')
+      setIsBuffering(false)
       setErrorMsg(
         'Não foi possível abrir este canal no navegador (pode estar offline ou usar codec não suportado). Tente copiar o link para o VLC ou Televizo!'
       )
@@ -102,6 +119,8 @@ export function VideoPlayer({
     video.addEventListener('playing', handlePlaying)
     video.addEventListener('loadeddata', handlePlaying)
     video.addEventListener('canplay', handlePlaying)
+    video.addEventListener('timeupdate', handleTimeUpdate)
+    video.addEventListener('waiting', handleWaiting)
 
     const startHls = (targetUrl: string, isProxy: boolean) => {
       if (cancelled) return
@@ -111,10 +130,18 @@ export function VideoPlayer({
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: true,
-          lowLatencyMode: true,
-          maxBufferLength: 20,
+          lowLatencyMode: false,
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          backBufferLength: 20,
+          liveSyncDurationCount: 4,
+          liveMaxLatencyDurationCount: 12,
           manifestLoadingTimeOut: 15000,
-          levelLoadingTimeOut: 15000
+          levelLoadingTimeOut: 15000,
+          fragLoadingTimeOut: 20000,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          fragLoadingMaxRetry: 6
         })
         hlsRef.current = hls
 
@@ -146,6 +173,7 @@ export function VideoPlayer({
           }
           destroyPlayers()
           setStatus('error')
+          setIsBuffering(false)
           setErrorMsg(
             'A emissora recusou o sinal no navegador (pode estar offline, com bloqueio regional ou codec incompatível). Tente abrir no VLC ou Televizo!'
           )
@@ -163,6 +191,7 @@ export function VideoPlayer({
           })
       } else {
         setStatus('unsupported')
+        setIsBuffering(false)
         setErrorMsg(
           'Seu navegador não oferece suporte nativo para este formato. Use o link abaixo no VLC ou Televizo.'
         )
@@ -176,6 +205,7 @@ export function VideoPlayer({
 
       if (!mpegts.isSupported()) {
         setStatus('unsupported')
+        setIsBuffering(false)
         setErrorMsg(
           'O Safari no iPhone não suporta streams MPEG-TS direto no navegador. Copie o link abaixo para assistir no VLC ou em um app IPTV!'
         )
@@ -190,11 +220,14 @@ export function VideoPlayer({
         },
         {
           enableWorker: true,
-          enableStashBuffer: false,
-          stashInitialSize: 128,
-          liveBufferLatencyChasing: true,
-          liveBufferLatencyMaxLatency: 4,
-          liveBufferLatencyMinRemain: 1
+          enableStashBuffer: true,
+          stashInitialSize: 512,
+          liveBufferLatencyChasing: false,
+          autoCleanupSourceBuffer: true,
+          autoCleanupMaxBackwardDuration: 20,
+          autoCleanupMinBackwardDuration: 10,
+          fixAudioTimestampGap: true,
+          lazyLoad: false
         }
       )
       mpegtsRef.current = player
@@ -206,6 +239,7 @@ export function VideoPlayer({
         if (cancelled) return
         destroyPlayers()
         setStatus('error')
+        setIsBuffering(false)
         setErrorMsg(
           'Falha ao reproduzir o stream MPEG-TS neste navegador (o canal pode estar instável ou offline). Tente novamente ou abra no VLC/Televizo!'
         )
@@ -235,10 +269,71 @@ export function VideoPlayer({
       video.removeEventListener('playing', handlePlaying)
       video.removeEventListener('loadeddata', handlePlaying)
       video.removeEventListener('canplay', handlePlaying)
+      video.removeEventListener('timeupdate', handleTimeUpdate)
+      video.removeEventListener('waiting', handleWaiting)
       video.removeEventListener('error', handleNativeError)
       destroyPlayers()
     }
   }, [channel, retryToken])
+
+  // Watchdog suave para destravar pausas em streams ao vivo (MPEG-TS / HLS)
+  useEffect(() => {
+    if (!channel || status !== 'playing') return
+
+    let lastTime = videoRef.current?.currentTime ?? 0
+    let stuckSince: number | null = null
+    let jumpedBuffer = false
+
+    const interval = window.setInterval(() => {
+      const video = videoRef.current
+      if (!video || video.paused) {
+        lastTime = video?.currentTime ?? 0
+        stuckSince = null
+        jumpedBuffer = false
+        return
+      }
+
+      const currentTime = video.currentTime
+      if (Math.abs(currentTime - lastTime) > 0.05) {
+        lastTime = currentTime
+        stuckSince = null
+        jumpedBuffer = false
+        return
+      }
+
+      const now = Date.now()
+      if (stuckSince === null) {
+        stuckSince = now
+        return
+      }
+
+      if (now - stuckSince >= 10000) {
+        if (!jumpedBuffer) {
+          for (let i = 0; i < video.buffered.length; i++) {
+            const start = video.buffered.start(i)
+            const end = video.buffered.end(i)
+            if (start > currentTime + 0.1 && end > start + 0.2) {
+              try {
+                video.currentTime = start + 0.05
+                jumpedBuffer = true
+                stuckSince = now
+                setIsBuffering(false)
+                return
+              } catch {
+                // fallback to reconnect below
+              }
+            }
+          }
+        }
+        window.clearInterval(interval)
+        setRetryToken(prev => prev + 1)
+      }
+    }, 4000)
+
+    return () => {
+      window.clearInterval(interval)
+    }
+  }, [channel, status, retryToken])
 
   const handleCopy = async (key: 'channel' | 'playlist', text: string) => {
     const ok = await copyText(text)
@@ -260,6 +355,13 @@ export function VideoPlayer({
             channel && (status === 'playing' || status === 'loading') ? 'opacity-100' : 'opacity-0'
           }`}
         />
+
+        {channel && status === 'playing' && isBuffering && (
+          <div className="pointer-events-none absolute top-3 left-3 inline-flex items-center gap-2 rounded-full border border-stone-700/70 bg-stone-900/80 px-3 py-1 text-xs font-medium text-stone-100 shadow-md backdrop-blur-sm">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+            Carregando buffer...
+          </div>
+        )}
 
         {!channel && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-stone-800 via-stone-900 to-rose-950/60 px-6 text-center text-stone-100">
@@ -408,6 +510,14 @@ export function VideoPlayer({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setRetryToken(prev => prev + 1)}
+              title="Reconectar canal"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-stone-100/80 text-stone-600 transition-all duration-300 ease-in-out hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+            >
+              <RefreshCw className="h-4 w-4" />
+            </button>
             <button
               type="button"
               onClick={() => handleCopy('channel', channel.url)}
