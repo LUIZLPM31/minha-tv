@@ -7,6 +7,7 @@ import {
   Loader2,
   Play,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Tv,
   X
@@ -19,6 +20,38 @@ type Tab = 'brazil' | 'global' | 'favorites'
 
 const FAVORITES_KEY = 'minha-tv:favorites'
 const PAGE_SIZE = 60
+
+function normalizeForSearch(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+}
+
+function compactForSearch(text: string): string {
+  return normalizeForSearch(text).replace(/[^a-z0-9]/g, '')
+}
+
+function matchesSearchQuery(channel: Channel, query: string): boolean {
+  const normalizedQuery = normalizeForSearch(query.trim())
+  if (!normalizedQuery) return true
+
+  const compactQuery = normalizedQuery.replace(/[^a-z0-9]/g, '')
+  const normalizedName = normalizeForSearch(channel.name)
+  const normalizedGroup = normalizeForSearch(channel.group)
+
+  if (normalizedName.includes(normalizedQuery) || normalizedGroup.includes(normalizedQuery)) {
+    return true
+  }
+
+  if (compactQuery) {
+    const compactName = compactForSearch(channel.name)
+    const compactGroup = compactForSearch(channel.group)
+    return compactName.includes(compactQuery) || compactGroup.includes(compactQuery)
+  }
+
+  return false
+}
 
 function loadStoredFavorites(): Channel[] {
   try {
@@ -273,14 +306,21 @@ export default function App() {
   }, [baseChannels, onlyHttps, activeTab])
 
   const filteredChannels = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
     return baseChannels.filter(ch => {
       if (onlyHttps && !ch.isHttps) return false
       if (selectedGroup !== 'Todos' && ch.group !== selectedGroup) return false
-      if (!query) return true
-      return ch.name.toLowerCase().includes(query) || ch.group.toLowerCase().includes(query)
+      return matchesSearchQuery(ch, searchQuery)
     })
   }, [baseChannels, onlyHttps, selectedGroup, searchQuery])
+
+  const hiddenHttpMatches = useMemo(() => {
+    if (!onlyHttps || !searchQuery.trim()) return 0
+    return baseChannels.filter(ch => {
+      if (ch.isHttps) return false
+      if (selectedGroup !== 'Todos' && ch.group !== selectedGroup) return false
+      return matchesSearchQuery(ch, searchQuery)
+    }).length
+  }, [baseChannels, onlyHttps, searchQuery, selectedGroup])
 
   const visibleChannels = useMemo(
     () => filteredChannels.slice(0, visibleCount),
@@ -462,6 +502,31 @@ export default function App() {
                     </button>
                   )
                 })}
+              </div>
+            )}
+
+            {/* Aviso de canais HTTP ocultos pelo filtro HTTPS */}
+            {!isLoading && hiddenHttpMatches > 0 && (
+              <div className="flex flex-col gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-amber-900 shadow-sm shadow-stone-200/40 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <p className="text-xs leading-relaxed">
+                    Encontramos{' '}
+                    <span className="font-bold">
+                      {hiddenHttpMatches}{' '}
+                      {hiddenHttpMatches === 1 ? 'canal HTTP oculto' : 'canais HTTP ocultos'}
+                    </span>{' '}
+                    para &quot;{searchQuery.trim()}&quot; pelo filtro HTTPS (funcionam em apps
+                    IPTV).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOnlyHttps(false)}
+                  className="shrink-0 rounded-full bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-stone-50 shadow-sm transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  Mostrar todos (HTTPS + App IPTV)
+                </button>
               </div>
             )}
 
