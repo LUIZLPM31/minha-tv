@@ -7,9 +7,9 @@ import {
   Copy,
   Heart,
   Loader2,
+  Play,
   RefreshCw,
-  ShieldAlert,
-  Tv
+  ShieldAlert
 } from 'lucide-react'
 import { Channel, buildProxyUrl, copyText, getInitials, isLikelyHlsUrl } from '../lib/m3u'
 
@@ -359,14 +359,10 @@ export function VideoPlayer({
         )}
 
         {!channel && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-stone-800 via-stone-900 to-rose-950/60 px-6 text-center text-stone-100">
-            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-600/20 text-rose-400 ring-1 ring-rose-500/30">
-              <Tv className="h-8 w-8" />
+          <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-stone-800 via-stone-900 to-rose-950/60">
+            <div className="flex h-20 w-20 items-center justify-center rounded-full bg-rose-600/20 text-rose-400 ring-1 ring-rose-500/30">
+              <Play className="h-9 w-9 translate-x-0.5 fill-current" />
             </div>
-            <h2 className="text-xl font-bold tracking-tight">Escolha um canal para assistir</h2>
-            <p className="mt-2 max-w-sm text-sm text-stone-300 leading-relaxed">
-              Toque em qualquer canal da lista para começar a assistir ao vivo.
-            </p>
           </div>
         )}
 
