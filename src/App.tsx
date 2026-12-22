@@ -3,18 +3,14 @@ import {
   ChevronDown,
   Globe,
   Heart,
-  Link2,
   Loader2,
   Play,
   Search,
-  ShieldAlert,
-  ShieldCheck,
   Tv,
   X
 } from 'lucide-react'
 import { Channel, getInitials, parseM3U } from './lib/m3u'
 import { VideoPlayer } from './components/VideoPlayer'
-import { PlaylistLinksModal } from './components/PlaylistLinksModal'
 
 type Tab = 'brazil' | 'global' | 'favorites'
 
@@ -187,18 +183,7 @@ export default function App() {
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedGroup, setSelectedGroup] = useState('Todos')
-  const [onlyHttps, setOnlyHttps] = useState(false)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
-  const [linksModalOpen, setLinksModalOpen] = useState(false)
-
-  const brazilPlaylistUrl = useMemo(
-    () => new URL('./playlists/brasil-online.m3u', window.location.href).href,
-    []
-  )
-  const globalPlaylistUrl = useMemo(
-    () => new URL('./playlists/todos-paises-brasil-primeiro.m3u', window.location.href).href,
-    []
-  )
 
   useEffect(() => {
     try {
@@ -272,7 +257,7 @@ export default function App() {
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE)
-  }, [searchQuery, selectedGroup, onlyHttps])
+  }, [searchQuery, selectedGroup])
 
   const favoriteUrls = useMemo(() => new Set(favorites.map(ch => ch.url)), [favorites])
 
@@ -295,7 +280,6 @@ export default function App() {
   const groups = useMemo(() => {
     const counts = new Map<string, number>()
     for (const ch of baseChannels) {
-      if (onlyHttps && !ch.isHttps) continue
       counts.set(ch.group, (counts.get(ch.group) || 0) + 1)
     }
     const list = Array.from(counts.keys())
@@ -303,24 +287,14 @@ export default function App() {
       list.sort((a, b) => a.localeCompare(b, 'pt-BR'))
     }
     return ['Todos', ...list]
-  }, [baseChannels, onlyHttps, activeTab])
+  }, [baseChannels, activeTab])
 
   const filteredChannels = useMemo(() => {
     return baseChannels.filter(ch => {
-      if (onlyHttps && !ch.isHttps) return false
       if (selectedGroup !== 'Todos' && ch.group !== selectedGroup) return false
       return matchesSearchQuery(ch, searchQuery)
     })
-  }, [baseChannels, onlyHttps, selectedGroup, searchQuery])
-
-  const hiddenHttpMatches = useMemo(() => {
-    if (!onlyHttps || !searchQuery.trim()) return 0
-    return baseChannels.filter(ch => {
-      if (ch.isHttps) return false
-      if (selectedGroup !== 'Todos' && ch.group !== selectedGroup) return false
-      return matchesSearchQuery(ch, searchQuery)
-    }).length
-  }, [baseChannels, onlyHttps, searchQuery, selectedGroup])
+  }, [baseChannels, selectedGroup, searchQuery])
 
   const visibleChannels = useMemo(
     () => filteredChannels.slice(0, visibleCount),
@@ -329,8 +303,6 @@ export default function App() {
 
   const isLoading =
     (activeTab === 'brazil' && loadingBrazil) || (activeTab === 'global' && loadingGlobal)
-
-  const activePlaylistUrl = activeTab === 'global' ? globalPlaylistUrl : brazilPlaylistUrl
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-stone-50 via-orange-50/30 to-rose-50/20 text-stone-900">
@@ -344,21 +316,9 @@ export default function App() {
               <h1 className="text-lg font-bold tracking-tight text-stone-900 sm:text-xl">
                 Minha TV
               </h1>
-              <p className="hidden text-xs text-stone-500 sm:block">
-                Canais ao vivo direto no celular ou app IPTV
-              </p>
+              <p className="hidden text-xs text-stone-500 sm:block">Canais ao vivo</p>
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setLinksModalOpen(true)}
-            className="inline-flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-xs font-medium text-stone-50 shadow-md shadow-rose-500/25 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-rose-700 hover:shadow-lg hover:shadow-rose-500/35 focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-2 focus:ring-offset-stone-50 sm:text-sm"
-          >
-            <Link2 className="h-4 w-4" />
-            <span className="hidden sm:inline">Links .m3u (Apps IPTV)</span>
-            <span className="sm:hidden">Links .m3u</span>
-          </button>
         </div>
       </header>
 
@@ -370,19 +330,14 @@ export default function App() {
               channel={selectedChannel}
               isFavorite={selectedChannel ? favoriteUrls.has(selectedChannel.url) : false}
               onToggleFavorite={toggleFavorite}
-              onOpenPlaylistLinks={() => setLinksModalOpen(true)}
-              playlistUrl={activePlaylistUrl}
             />
 
             <div className="mt-3 hidden rounded-2xl border border-stone-200/70 bg-stone-50/80 p-4 text-xs text-stone-600 leading-relaxed shadow-sm shadow-stone-200/40 lg:block">
               <p>
                 <span className="font-semibold text-stone-800">Dica para o celular:</span> abra este
-                link no Chrome ou Safari e toque em{' '}
+                site no Chrome ou Safari e toque em{' '}
                 <span className="font-medium text-rose-700">Adicionar à tela inicial</span> para
-                usar como aplicativo. Canais marcados como{' '}
-                <span className="font-medium text-amber-800">Proxy</span> agora tocam direto no
-                navegador (Chrome, Edge e Android) via proxy seguro. No iPhone ou Smart TV, cole o
-                link <span className="font-medium">.m3u</span> no VLC, Televizo ou TiviMate.
+                usar como aplicativo.
               </p>
             </div>
           </section>
@@ -463,19 +418,7 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setOnlyHttps(prev => !prev)}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all duration-300 ease-in-out ${
-                    onlyHttps
-                      ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
-                      : 'border-stone-200 bg-stone-100 text-stone-600 hover:border-stone-300'
-                  }`}
-                >
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Só direto (HTTPS)
-                </button>
+              <div className="flex items-center justify-end">
                 <span className="text-xs font-medium text-stone-500">
                   {filteredChannels.length} canal(is)
                 </span>
@@ -502,31 +445,6 @@ export default function App() {
                     </button>
                   )
                 })}
-              </div>
-            )}
-
-            {/* Aviso de canais HTTP ocultos pelo filtro HTTPS */}
-            {!isLoading && hiddenHttpMatches > 0 && (
-              <div className="flex flex-col gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/90 p-3.5 text-amber-900 shadow-sm shadow-stone-200/40 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-start gap-2.5">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  <p className="text-xs leading-relaxed">
-                    Encontramos{' '}
-                    <span className="font-bold">
-                      {hiddenHttpMatches}{' '}
-                      {hiddenHttpMatches === 1 ? 'canal HTTP oculto' : 'canais HTTP ocultos'}
-                    </span>{' '}
-                    para &quot;{searchQuery.trim()}&quot; pelo filtro HTTPS (funcionam em apps
-                    IPTV).
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOnlyHttps(false)}
-                  className="shrink-0 rounded-full bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-stone-50 shadow-sm transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                >
-                  Mostrar todos (HTTPS + Proxy)
-                </button>
               </div>
             )}
 
@@ -557,9 +475,7 @@ export default function App() {
                 <p className="mt-1 text-xs text-stone-500">
                   {activeTab === 'favorites'
                     ? 'Toque no coração em qualquer canal para salvá-lo aqui.'
-                    : onlyHttps
-                      ? 'Tente desligar o filtro "Só navegador (HTTPS)" ou mudar a busca.'
-                      : 'Tente buscar por outro termo ou trocar a categoria.'}
+                    : 'Tente buscar por outro termo ou trocar a categoria.'}
                 </p>
               </div>
             ) : (
@@ -590,13 +506,6 @@ export default function App() {
           </section>
         </div>
       </main>
-
-      <PlaylistLinksModal
-        isOpen={linksModalOpen}
-        onClose={() => setLinksModalOpen(false)}
-        brazilUrl={brazilPlaylistUrl}
-        globalUrl={globalPlaylistUrl}
-      />
     </div>
   )
 }

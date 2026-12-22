@@ -6,7 +6,6 @@ import {
   Check,
   Copy,
   Heart,
-  Link2,
   Loader2,
   RefreshCw,
   ShieldAlert,
@@ -20,16 +19,12 @@ type VideoPlayerProps = {
   channel: Channel | null
   isFavorite: boolean
   onToggleFavorite: (channel: Channel) => void
-  onOpenPlaylistLinks: () => void
-  playlistUrl: string
 }
 
 export function VideoPlayer({
   channel,
   isFavorite,
-  onToggleFavorite,
-  onOpenPlaylistLinks,
-  playlistUrl
+  onToggleFavorite
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const hlsRef = useRef<Hls | null>(null)
@@ -39,7 +34,7 @@ export function VideoPlayer({
   const [usingProxy, setUsingProxy] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string>('')
   const [retryToken, setRetryToken] = useState(0)
-  const [copiedKey, setCopiedKey] = useState<'channel' | 'playlist' | null>(null)
+  const [copiedKey, setCopiedKey] = useState<'channel' | null>(null)
   const [logoError, setLogoError] = useState(false)
 
   useEffect(() => {
@@ -335,7 +330,7 @@ export function VideoPlayer({
     }
   }, [channel, status, retryToken])
 
-  const handleCopy = async (key: 'channel' | 'playlist', text: string) => {
+  const handleCopy = async (key: 'channel', text: string) => {
     const ok = await copyText(text)
     if (ok) {
       setCopiedKey(key)
@@ -370,17 +365,8 @@ export function VideoPlayer({
             </div>
             <h2 className="text-xl font-bold tracking-tight">Escolha um canal para assistir</h2>
             <p className="mt-2 max-w-sm text-sm text-stone-300 leading-relaxed">
-              Toque em qualquer canal da lista abaixo para assistir direto no navegador, ou copie o
-              link <span className="font-semibold text-rose-300">.m3u</span> para apps IPTV.
+              Toque em qualquer canal da lista para começar a assistir ao vivo.
             </p>
-            <button
-              type="button"
-              onClick={onOpenPlaylistLinks}
-              className="mt-5 inline-flex items-center gap-2 rounded-full bg-rose-600 px-5 py-2.5 text-sm font-medium text-stone-50 shadow-lg shadow-rose-950/40 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-rose-700 focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-2 focus:ring-offset-stone-900"
-            >
-              <Link2 className="h-4 w-4" />
-              Pegar links .m3u
-            </button>
           </div>
         )}
 
@@ -414,18 +400,6 @@ export function VideoPlayer({
                   <Copy className="h-4 w-4" />
                 )}
                 {copiedKey === 'channel' ? 'Link copiado!' : 'Copiar link do canal (VLC)'}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCopy('playlist', playlistUrl)}
-                className="inline-flex items-center gap-2 rounded-full border border-stone-600 bg-stone-800/80 px-4 py-2 text-xs font-medium text-stone-100 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:border-amber-400/60 hover:bg-stone-700 sm:text-sm"
-              >
-                {copiedKey === 'playlist' ? (
-                  <Check className="h-4 w-4 text-emerald-300" />
-                ) : (
-                  <Link2 className="h-4 w-4" />
-                )}
-                {copiedKey === 'playlist' ? 'Playlist copiada!' : 'Copiar playlist .m3u'}
               </button>
             </div>
           </div>
