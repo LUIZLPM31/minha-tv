@@ -12,6 +12,15 @@ export type Channel = {
   userAgent: string | null
 }
 
+export type GroupedChannel = {
+  key: string
+  name: string
+  logo: string
+  group: string
+  category: string
+  sources: Channel[]
+}
+
 function extractAttr(line: string, attr: string): string {
   const regex = new RegExp(`${attr}="([^"]*)"`, 'i')
   const match = line.match(regex)
@@ -114,6 +123,114 @@ export function parseM3U(content: string): Channel[] {
   }
 
   return channels
+}
+
+export function normalizeText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+}
+
+export function compactText(text: string): string {
+  return normalizeText(text).replace(/[^a-z0-9]/g, '')
+}
+
+export function mapBrazilCategory(group: string): string {
+  switch (group) {
+    case 'Brasil - Movies':
+      return 'Filmes'
+    case 'Brasil - Series':
+    case 'Brasil - Comedy':
+    case 'Brasil - Classic':
+      return 'Séries'
+    case 'Brasil - Sports':
+    case 'Brasil - Outdoor':
+    case 'Brasil - Auto':
+      return 'Esportes'
+    case 'Brasil - News':
+    case 'Brasil - Legislative':
+      return 'Notícias'
+    case 'Brasil - Animation':
+    case 'Brasil - Kids':
+    case 'Brasil - Family':
+      return 'Infantil & Animes'
+    case 'Brasil - Entertainment':
+    case 'Brasil - Lifestyle':
+    case 'Brasil - Cooking':
+    case 'Brasil - Travel':
+    case 'Brasil - Shop':
+      return 'Entretenimento'
+    case 'Brasil - Pluto TV':
+      return 'Pluto TV'
+    case 'Brasil - Documentary':
+    case 'Brasil - Education':
+    case 'Brasil - Culture':
+      return 'Documentários'
+    case 'Brasil - Music':
+      return 'Música'
+    case 'Brasil - Religious':
+      return 'Religioso'
+    case 'Brasil - General':
+    case 'Brasil - Geral':
+    case 'Brasil - Public':
+    default:
+      return 'Geral'
+  }
+}
+
+function getResolutionValue(quality: string | null): number {
+  if (!quality) return 0
+  const match = quality.match(/(\d{3,4})/)
+  return match ? Number(match[1]) : 0
+}
+
+export function groupChannels(channels: Channel[], isBrazilTab: boolean): GroupedChannel[] {
+  const map = new Map<string, { name: string; group: string; sources: Channel[]; seenUrls: Set<string> }>()
+
+  for (const ch of channels) {
+    const baseKey = compactText(ch.name) || normalizeText(ch.name).trim() || ch.url
+    const key = isBrazilTab ? `br::${baseKey}` : `${compactText(ch.group)}::${baseKey}`
+
+    let bucket = map.get(key)
+    if (!bucket) {
+      bucket = {
+        name: ch.name,
+        group: ch.group,
+        sources: [],
+        seenUrls: new Set<string>()
+      }
+      map.set(key, bucket)
+    }
+
+    if (!bucket.seenUrls.has(ch.url)) {
+      bucket.seenUrls.add(ch.url)
+      bucket.sources.push(ch)
+    }
+  }
+
+  const result: GroupedChannel[] = []
+  for (const [key, bucket] of map.entries()) {
+    const sortedSources = [...bucket.sources].sort((a, b) => {
+      if (a.isHttps !== b.isHttps) return a.isHttps ? -1 : 1
+      return getResolutionValue(b.quality) - getResolutionValue(a.quality)
+    })
+
+    const primary = sortedSources[0]
+    const logo = sortedSources.find(item => Boolean(item.logo))?.logo || ''
+    const category = isBrazilTab ? mapBrazilCategory(primary.group) : primary.group
+
+    result.push({
+      key,
+      name: bucket.name,
+      logo,
+      group: primary.group,
+      category,
+      sources: sortedSources
+    })
+  }
+
+  return result
 }
 
 export const PROXY_URL = 'https://minha-tv-proxy.pedidoagil.workers.dev/stream'

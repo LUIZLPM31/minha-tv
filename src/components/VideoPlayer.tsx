@@ -3,6 +3,7 @@ import Hls from 'hls.js'
 import mpegts from 'mpegts.js'
 import {
   AlertTriangle,
+  ArrowLeft,
   Check,
   Copy,
   Gauge,
@@ -13,7 +14,13 @@ import {
   ShieldAlert,
   SlidersHorizontal
 } from 'lucide-react'
-import { Channel, buildProxyUrl, copyText, getInitials, isLikelyHlsUrl } from '../lib/m3u'
+import {
+  GroupedChannel,
+  buildProxyUrl,
+  copyText,
+  getInitials,
+  isLikelyHlsUrl
+} from '../lib/m3u'
 
 type PlayerState = 'idle' | 'loading' | 'playing' | 'unsupported' | 'error'
 
@@ -35,16 +42,28 @@ function loadAntiStutter(): boolean {
 }
 
 type VideoPlayerProps = {
-  channel: Channel | null
+  groupedChannel: GroupedChannel | null
+  activeSourceIndex: number
+  onSelectSourceIndex: (index: number) => void
   isFavorite: boolean
-  onToggleFavorite: (channel: Channel) => void
+  onToggleFavorite: (channel: GroupedChannel) => void
+  onBack?: () => void
 }
 
 export function VideoPlayer({
-  channel,
+  groupedChannel,
+  activeSourceIndex,
+  onSelectSourceIndex,
   isFavorite,
-  onToggleFavorite
+  onToggleFavorite,
+  onBack
 }: VideoPlayerProps) {
+  const sources = groupedChannel?.sources || []
+  const safeIndex = activeSourceIndex >= 0 && activeSourceIndex < sources.length ? activeSourceIndex : 0
+  const channel = sources[safeIndex] || null
+  const nextSourceIndex =
+    sources.length > 1 ? (safeIndex + 1) % sources.length : null
+
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const hlsRef = useRef<Hls | null>(null)
   const mpegtsRef = useRef<mpegts.Player | null>(null)
@@ -63,7 +82,7 @@ export function VideoPlayer({
     setLogoError(false)
     setQualityLevels([])
     setSelectedLevel(-1)
-  }, [channel?.id])
+  }, [groupedChannel?.key])
 
   useEffect(() => {
     try {
@@ -143,7 +162,7 @@ export function VideoPlayer({
       setStatus('error')
       setIsBuffering(false)
       setErrorMsg(
-        'Não foi possível abrir este canal no navegador (pode estar offline ou usar codec não suportado). Tente copiar o link para o VLC ou Televizo!'
+        'Não foi possível abrir esta opção no navegador (pode estar offline ou usar codec incompatível).'
       )
     }
 
@@ -244,7 +263,7 @@ export function VideoPlayer({
           setStatus('error')
           setIsBuffering(false)
           setErrorMsg(
-            'A emissora recusou o sinal no navegador (pode estar offline, com bloqueio regional ou codec incompatível). Tente abrir no VLC ou Televizo!'
+            'A emissora recusou o sinal nesta opção (pode estar offline, com bloqueio regional ou codec incompatível).'
           )
         })
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -262,7 +281,7 @@ export function VideoPlayer({
         setStatus('unsupported')
         setIsBuffering(false)
         setErrorMsg(
-          'Seu navegador não oferece suporte nativo para este formato. Use o link abaixo no VLC ou Televizo.'
+          'Seu navegador não oferece suporte nativo para este formato. Use o botão abaixo para abrir no VLC ou Televizo.'
         )
       }
     }
@@ -276,7 +295,7 @@ export function VideoPlayer({
         setStatus('unsupported')
         setIsBuffering(false)
         setErrorMsg(
-          'O Safari no iPhone não suporta streams MPEG-TS direto no navegador. Copie o link abaixo para assistir no VLC ou em um app IPTV!'
+          'O Safari no iPhone não suporta streams MPEG-TS direto no navegador. Copie o link abaixo para assistir no VLC ou em um app IPTV.'
         )
         return
       }
@@ -310,7 +329,7 @@ export function VideoPlayer({
         setStatus('error')
         setIsBuffering(false)
         setErrorMsg(
-          'Falha ao reproduzir o stream MPEG-TS neste navegador (o canal pode estar instável ou offline). Tente novamente ou abra no VLC/Televizo!'
+          'Falha ao reproduzir o stream MPEG-TS nesta opção (o sinal pode estar instável ou offline).'
         )
       })
 
@@ -428,224 +447,304 @@ export function VideoPlayer({
   }
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-stone-200/80 bg-stone-50/90 shadow-lg shadow-stone-200/50 backdrop-blur">
-      <div className="relative aspect-video w-full overflow-hidden bg-stone-900">
-        <video
-          ref={videoRef}
-          controls
-          playsInline
-          autoPlay
-          className={`h-full w-full object-contain transition-opacity duration-300 ${
-            channel && (status === 'playing' || status === 'loading') ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
+    <div className="space-y-3">
+      {groupedChannel && onBack && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-2 rounded-full border border-stone-700/80 bg-stone-900/90 px-3.5 py-1.5 text-xs font-medium text-stone-200 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:border-rose-500/60 hover:bg-stone-800 hover:text-stone-50"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Voltar para a grade
+          </button>
+          <span className="text-xs font-medium text-stone-400">
+            {groupedChannel.category} · <span className="text-stone-200">{groupedChannel.name}</span>
+          </span>
+        </div>
+      )}
 
-        {channel && status === 'playing' && isBuffering && (
-          <div className="pointer-events-none absolute top-3 left-3 inline-flex items-center gap-2 rounded-full border border-stone-700/70 bg-stone-900/80 px-3 py-1 text-xs font-medium text-stone-100 shadow-md backdrop-blur-sm">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-            Carregando buffer...
-          </div>
-        )}
+      <div className="overflow-hidden rounded-2xl border border-stone-800/90 bg-stone-900/95 shadow-2xl shadow-stone-950/70">
+        <div className="relative aspect-video w-full overflow-hidden bg-stone-950">
+          <video
+            ref={videoRef}
+            controls
+            playsInline
+            autoPlay
+            className={`h-full w-full object-contain transition-opacity duration-300 ${
+              channel && (status === 'playing' || status === 'loading') ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
 
-        {!channel && (
-          <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-stone-800 via-stone-900 to-rose-950/60">
-            <div className="flex h-20 w-20 items-center justify-center rounded-full bg-rose-600/20 text-rose-400 ring-1 ring-rose-500/30">
-              <Play className="h-9 w-9 translate-x-0.5 fill-current" />
+          {channel && status === 'playing' && isBuffering && (
+            <div className="pointer-events-none absolute top-3 left-3 inline-flex items-center gap-2 rounded-full border border-stone-700/80 bg-stone-900/85 px-3 py-1 text-xs font-medium text-stone-100 shadow-lg backdrop-blur-sm">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+              Carregando buffer...
             </div>
-          </div>
-        )}
+          )}
 
-        {channel && status === 'loading' && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-stone-900/75 text-stone-100 backdrop-blur-[2px]">
-            <Loader2 className="h-9 w-9 animate-spin text-rose-400" />
-            <p className="mt-3 text-sm font-medium text-stone-200">
-              {usingProxy ? 'Conectando via proxy seguro...' : 'Conectando ao sinal...'}
-            </p>
-          </div>
-        )}
-
-        {channel && status === 'unsupported' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-stone-900 to-amber-950/70 px-5 py-4 text-center text-stone-100">
-            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30">
-              <ShieldAlert className="h-6 w-6" />
+          {!channel && (
+            <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-stone-900 via-stone-950 to-rose-950/50">
+              <div className="flex h-20 w-20 items-center justify-center rounded-full bg-rose-600/20 text-rose-400 ring-1 ring-rose-500/35">
+                <Play className="h-9 w-9 translate-x-0.5 fill-current" />
+              </div>
             </div>
-            <h3 className="text-base font-bold sm:text-lg">Formato não suportado neste navegador</h3>
-            <p className="mt-1.5 max-w-md text-xs text-stone-300 leading-relaxed sm:text-sm">
-              {errorMsg}
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => handleCopy('channel', channel.url)}
-                className="inline-flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-xs font-medium text-stone-50 shadow-lg shadow-rose-950/40 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-rose-700 sm:text-sm"
-              >
-                {copiedKey === 'channel' ? (
-                  <Check className="h-4 w-4 text-emerald-300" />
-                ) : (
-                  <Copy className="h-4 w-4" />
+          )}
+
+          {channel && status === 'loading' && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-stone-950/75 text-stone-100 backdrop-blur-[2px]">
+              <Loader2 className="h-9 w-9 animate-spin text-rose-500" />
+              <p className="mt-3 text-sm font-medium text-stone-200">
+                {usingProxy ? 'Conectando via proxy seguro...' : 'Conectando ao sinal...'}
+              </p>
+            </div>
+          )}
+
+          {channel && status === 'unsupported' && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-stone-950 to-amber-950/60 px-5 py-4 text-center text-stone-100">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30">
+                <ShieldAlert className="h-6 w-6" />
+              </div>
+              <h3 className="text-base font-bold sm:text-lg">
+                Formato não suportado neste navegador
+              </h3>
+              <p className="mt-1.5 max-w-md text-xs text-stone-300 leading-relaxed sm:text-sm">
+                {errorMsg}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                {nextSourceIndex !== null && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectSourceIndex(nextSourceIndex)}
+                    className="inline-flex items-center gap-2 rounded-full bg-amber-600 px-4 py-2 text-xs font-semibold text-stone-50 shadow-lg transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-amber-700 sm:text-sm"
+                  >
+                    Testar Opção {nextSourceIndex + 1}
+                  </button>
                 )}
-                {copiedKey === 'channel' ? 'Link copiado!' : 'Copiar link do canal (VLC)'}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('channel', channel.url)}
+                  className="inline-flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-xs font-medium text-stone-50 shadow-lg shadow-rose-950/50 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-rose-700 sm:text-sm"
+                >
+                  {copiedKey === 'channel' ? (
+                    <Check className="h-4 w-4 text-emerald-300" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                  {copiedKey === 'channel' ? 'Link copiado!' : 'Copiar link do canal (VLC)'}
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {channel && status === 'error' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-stone-900 to-rose-950/75 px-5 py-4 text-center text-stone-100">
-            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-rose-500/20 text-rose-300 ring-1 ring-rose-400/30">
-              <AlertTriangle className="h-6 w-6" />
-            </div>
-            <h3 className="text-base font-bold sm:text-lg">Sinal indisponível no navegador</h3>
-            <p className="mt-1.5 max-w-md text-xs text-stone-300 leading-relaxed sm:text-sm">
-              {errorMsg}
-            </p>
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setRetryToken(prev => prev + 1)}
-                className="inline-flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-xs font-medium text-stone-50 shadow-lg shadow-rose-950/40 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-rose-700 sm:text-sm"
-              >
-                <RefreshCw className="h-4 w-4" />
-                Tentar novamente
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCopy('channel', channel.url)}
-                className="inline-flex items-center gap-2 rounded-full border border-stone-600 bg-stone-800/80 px-4 py-2 text-xs font-medium text-stone-100 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:border-rose-400/60 hover:bg-stone-700 sm:text-sm"
-              >
-                {copiedKey === 'channel' ? (
-                  <Check className="h-4 w-4 text-emerald-300" />
-                ) : (
-                  <Copy className="h-4 w-4" />
+          {channel && status === 'error' && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-stone-950 to-rose-950/70 px-5 py-4 text-center text-stone-100">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-rose-500/20 text-rose-300 ring-1 ring-rose-400/30">
+                <AlertTriangle className="h-6 w-6" />
+              </div>
+              <h3 className="text-base font-bold sm:text-lg">Sinal indisponível nesta opção</h3>
+              <p className="mt-1.5 max-w-md text-xs text-stone-300 leading-relaxed sm:text-sm">
+                {errorMsg}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                {nextSourceIndex !== null && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectSourceIndex(nextSourceIndex)}
+                    className="inline-flex items-center gap-2 rounded-full bg-amber-600 px-4 py-2 text-xs font-semibold text-stone-50 shadow-lg transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-amber-700 sm:text-sm"
+                  >
+                    Testar Opção {nextSourceIndex + 1}
+                  </button>
                 )}
-                {copiedKey === 'channel' ? 'Link copiado!' : 'Copiar link para VLC/App'}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setRetryToken(prev => prev + 1)}
+                  className="inline-flex items-center gap-2 rounded-full bg-rose-600 px-4 py-2 text-xs font-medium text-stone-50 shadow-lg shadow-rose-950/50 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:bg-rose-700 sm:text-sm"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  Tentar novamente
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('channel', channel.url)}
+                  className="inline-flex items-center gap-2 rounded-full border border-stone-600 bg-stone-800/90 px-4 py-2 text-xs font-medium text-stone-100 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:border-rose-400/60 hover:bg-stone-700 sm:text-sm"
+                >
+                  {copiedKey === 'channel' ? (
+                    <Check className="h-4 w-4 text-emerald-300" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                  {copiedKey === 'channel' ? 'Link copiado!' : 'Copiar link (VLC)'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {groupedChannel && channel && (
+          <div className="space-y-3 px-4 py-3.5 sm:px-5 sm:py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <div
+                  className={`flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border text-xs font-bold ${
+                    groupedChannel.logo && !logoError
+                      ? 'border-stone-700 bg-stone-100'
+                      : 'border-stone-700 bg-stone-800 text-stone-200'
+                  }`}
+                >
+                  {groupedChannel.logo && !logoError ? (
+                    <img
+                      src={groupedChannel.logo}
+                      alt={groupedChannel.name}
+                      className="h-full w-full object-contain p-1"
+                      onError={() => setLogoError(true)}
+                    />
+                  ) : (
+                    getInitials(groupedChannel.name)
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="truncate text-base font-bold text-stone-50 sm:text-xl">
+                      {groupedChannel.name}
+                    </h2>
+                    {status === 'playing' && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400 ring-1 ring-emerald-500/30">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                        AO VIVO
+                      </span>
+                    )}
+                    {usingProxy && (
+                      <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
+                        Via Proxy
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-stone-400">
+                    <span className="truncate">{groupedChannel.category}</span>
+                    {channel.quality && (
+                      <span className="rounded-md bg-orange-500/15 px-1.5 py-0.5 text-[11px] font-medium text-orange-300">
+                        {channel.quality}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRetryToken(prev => prev + 1)}
+                  title="Reconectar canal"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-700 bg-stone-800/90 text-stone-300 transition-all duration-300 ease-in-out hover:border-amber-500/60 hover:bg-amber-500/15 hover:text-amber-300 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('channel', channel.url)}
+                  title="Copiar link do canal"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-700 bg-stone-800/90 text-stone-300 transition-all duration-300 ease-in-out hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-rose-300 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                >
+                  {copiedKey === 'channel' ? (
+                    <Check className="h-4 w-4 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-4 w-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleFavorite(groupedChannel)}
+                  title={isFavorite ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-all duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-rose-500 ${
+                    isFavorite
+                      ? 'border-rose-500/50 bg-rose-600/20 text-rose-400'
+                      : 'border-stone-700 bg-stone-800/90 text-stone-400 hover:border-rose-500/50 hover:bg-rose-500/15 hover:text-rose-300'
+                  }`}
+                >
+                  <Heart className={`h-4 w-4 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {/* Opção 1 / Opção 2 / Opção 3 + Controles Anti-trava e Qualidade */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-800 pt-3">
+              {sources.length > 1 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {sources.map((src, idx) => {
+                    const active = idx === safeIndex
+                    return (
+                      <button
+                        key={src.url}
+                        type="button"
+                        onClick={() => onSelectSourceIndex(idx)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-all duration-300 ease-in-out ${
+                          active
+                            ? 'border-rose-500 bg-rose-600 text-stone-50 shadow-md shadow-rose-950/60'
+                            : 'border-stone-700 bg-stone-800/90 text-stone-300 hover:border-rose-500/50 hover:bg-stone-800 hover:text-stone-100'
+                        }`}
+                      >
+                        Opção {idx + 1}
+                        {src.quality && (
+                          <span
+                            className={`text-[10px] font-medium ${
+                              active ? 'text-rose-100' : 'text-stone-400'
+                            }`}
+                          >
+                            · {src.quality}
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div />
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAntiStutter(prev => !prev)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-amber-500 ${
+                    antiStutter
+                      ? 'border-amber-500/50 bg-amber-500/20 text-amber-200 shadow-sm'
+                      : 'border-stone-700 bg-stone-800/90 text-stone-300 hover:border-amber-500/40 hover:text-amber-200'
+                  }`}
+                >
+                  <Gauge className="h-3.5 w-3.5" />
+                  Anti-trava {antiStutter ? 'ativo' : ''}
+                </button>
+
+                {qualityLevels.length > 1 ? (
+                  <label className="inline-flex items-center gap-1.5 rounded-full border border-stone-700 bg-stone-800/90 px-3 py-1 text-xs font-medium text-stone-200 transition-all duration-300 ease-in-out focus-within:border-rose-500/60 focus-within:ring-2 focus-within:ring-rose-500/20">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-stone-400" />
+                    <span className="sr-only">Qualidade de vídeo</span>
+                    <select
+                      value={selectedLevel}
+                      onChange={event => handleQualityChange(event.target.value)}
+                      className="bg-stone-800 py-0.5 text-xs font-semibold text-stone-100 focus:outline-none"
+                    >
+                      <option value={-1}>Auto</option>
+                      {qualityLevels.map(level => (
+                        <option key={level.index} value={level.index}>
+                          {level.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  antiStutter && (
+                    <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
+                      Buffer 3x
+                    </span>
+                  )
+                )}
+              </div>
             </div>
           </div>
         )}
       </div>
-
-      {channel && (
-        <div className="space-y-3 px-4 py-3.5 sm:px-5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-stone-200 bg-stone-100 text-xs font-bold text-stone-600">
-                {channel.logo && !logoError ? (
-                  <img
-                    src={channel.logo}
-                    alt={channel.name}
-                    className="h-full w-full object-contain p-1"
-                    onError={() => setLogoError(true)}
-                  />
-                ) : (
-                  getInitials(channel.name)
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="truncate text-base font-bold text-stone-900 sm:text-lg">
-                    {channel.name}
-                  </h2>
-                  {status === 'playing' && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                      AO VIVO
-                    </span>
-                  )}
-                  {usingProxy && (
-                    <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
-                      Via Proxy
-                    </span>
-                  )}
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
-                  <span className="truncate">{channel.group}</span>
-                  {channel.quality && (
-                    <span className="rounded-md bg-orange-100/80 px-1.5 py-0.5 text-[11px] font-medium text-orange-800">
-                      {channel.quality}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setRetryToken(prev => prev + 1)}
-                title="Reconectar canal"
-                className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-stone-100/80 text-stone-600 transition-all duration-300 ease-in-out hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-              >
-                <RefreshCw className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleCopy('channel', channel.url)}
-                title="Copiar link do canal"
-                className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-200 bg-stone-100/80 text-stone-600 transition-all duration-300 ease-in-out hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 focus:outline-none focus:ring-2 focus:ring-rose-500"
-              >
-                {copiedKey === 'channel' ? (
-                  <Check className="h-4 w-4 text-emerald-600" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => onToggleFavorite(channel)}
-                title={isFavorite ? 'Remover dos favoritos' : 'Salvar nos favoritos'}
-                className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-all duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-rose-500 ${
-                  isFavorite
-                    ? 'border-rose-200 bg-rose-50 text-rose-600'
-                    : 'border-stone-200 bg-stone-100/80 text-stone-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600'
-                }`}
-              >
-                <Heart className={`h-4 w-4 ${isFavorite ? 'fill-rose-600' : ''}`} />
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 border-t border-stone-200/70 pt-2.5">
-            <button
-              type="button"
-              onClick={() => setAntiStutter(prev => !prev)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-all duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-amber-500 ${
-                antiStutter
-                  ? 'border-amber-300 bg-amber-100 text-amber-900 shadow-sm'
-                  : 'border-stone-200 bg-stone-100/80 text-stone-600 hover:border-amber-200 hover:bg-amber-50 hover:text-amber-800'
-              }`}
-            >
-              <Gauge className="h-3.5 w-3.5" />
-              Anti-trava {antiStutter ? 'ativo' : ''}
-            </button>
-
-            {qualityLevels.length > 1 ? (
-              <label className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-100/80 px-3 py-1 text-xs font-medium text-stone-700 transition-all duration-300 ease-in-out focus-within:border-rose-300 focus-within:ring-2 focus-within:ring-rose-500/20">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-stone-500" />
-                <span className="sr-only">Qualidade de vídeo</span>
-                <select
-                  value={selectedLevel}
-                  onChange={event => handleQualityChange(event.target.value)}
-                  className="bg-transparent py-0.5 text-xs font-semibold text-stone-800 focus:outline-none"
-                >
-                  <option value={-1}>Auto</option>
-                  {qualityLevels.map(level => (
-                    <option key={level.index} value={level.index}>
-                      {level.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              antiStutter && (
-                <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
-                  Buffer 3x
-                </span>
-              )
-            )}
-          </div>
-        </div>
-      )}
     </div>
   )
 }
