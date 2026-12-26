@@ -27,6 +27,19 @@ function extractAttr(line: string, attr: string): string {
   return match ? match[1].trim() : ''
 }
 
+function findTitleCommaIndex(line: string): number {
+  let inQuotes = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === '"' && line[i - 1] !== '\\') {
+      inQuotes = !inQuotes
+    } else if (ch === ',' && !inQuotes) {
+      return i
+    }
+  }
+  return line.lastIndexOf(',')
+}
+
 function parseTitleMeta(rawTitle: string): {
   name: string
   quality: string | null
@@ -93,13 +106,14 @@ export function parseM3U(content: string): Channel[] {
     }
 
     if (currentInfo && /^https?:\/\//i.test(line)) {
-      const commaIndex = currentInfo.indexOf(',')
+      const commaIndex = findTitleCommaIndex(currentInfo)
+      const attrsPart = commaIndex >= 0 ? currentInfo.slice(0, commaIndex) : currentInfo
       const rawTitle = commaIndex >= 0 ? currentInfo.slice(commaIndex + 1) : 'Canal'
-      const tvgId = extractAttr(currentInfo, 'tvg-id')
-      const logo = extractAttr(currentInfo, 'tvg-logo')
-      const group = extractAttr(currentInfo, 'group-title') || 'Geral'
-      const httpReferrerAttr = extractAttr(currentInfo, 'http-referrer') || null
-      const httpUserAgentAttr = extractAttr(currentInfo, 'http-user-agent') || null
+      const tvgId = extractAttr(attrsPart, 'tvg-id')
+      const logo = extractAttr(attrsPart, 'tvg-logo')
+      const group = extractAttr(attrsPart, 'group-title') || 'Geral'
+      const httpReferrerAttr = extractAttr(attrsPart, 'http-referrer') || null
+      const httpUserAgentAttr = extractAttr(attrsPart, 'http-user-agent') || null
       const { name, quality, labels } = parseTitleMeta(rawTitle)
 
       channels.push({
