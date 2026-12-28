@@ -60,6 +60,39 @@ function matchesSearchQuery(channel: GroupedChannel, query: string): boolean {
   return false
 }
 
+const REMOTE_PLAYLISTS_BASE = 'https://luizlpm31.github.io/minha-tv/playlists'
+
+async function fetchPlaylistText(filename: string): Promise<string> {
+  const isPackagedApp =
+    window.location.hostname === 'localhost' && window.location.protocol === 'https:'
+  if (isPackagedApp) {
+    try {
+      const controller = new AbortController()
+      const timer = window.setTimeout(() => controller.abort(), 6000)
+      try {
+        const remoteRes = await fetch(`${REMOTE_PLAYLISTS_BASE}/${filename}`, {
+          cache: 'no-cache',
+          signal: controller.signal
+        })
+        if (remoteRes.ok) {
+          const text = await remoteRes.text()
+          if (text.includes('#EXTM3U')) return text
+        }
+      } finally {
+        window.clearTimeout(timer)
+      }
+    } catch {
+      // fallback para playlist embutida no APK
+    }
+  }
+
+  const localRes = await fetch(`./playlists/${filename}`)
+  if (!localRes.ok) {
+    throw new Error(`HTTP ${localRes.status}`)
+  }
+  return localRes.text()
+}
+
 function loadStoredFavorites(): GroupedChannel[] {
   try {
     const raw = localStorage.getItem(FAVORITES_KEY)
@@ -142,7 +175,7 @@ function ChannelGridCard({
       <button
         type="button"
         onClick={() => onSelect(channel)}
-        className="flex flex-1 flex-col text-left focus:outline-none"
+        className="flex flex-1 flex-col text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 focus-visible:ring-offset-stone-950"
       >
         {/* Área da Logo */}
         <div
@@ -246,11 +279,7 @@ export default function App() {
     setLoadingBrazil(true)
     setLoadError(null)
 
-    fetch('./playlists/brasil-online.m3u')
-      .then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return res.text()
-      })
+    fetchPlaylistText('brasil-online.m3u')
       .then(text => {
         if (!active) return
         setBrazilChannels(groupChannels(parseM3U(text), true))
@@ -275,11 +304,7 @@ export default function App() {
     setLoadingGlobal(true)
     setLoadError(null)
 
-    fetch('./playlists/todos-paises-brasil-primeiro.m3u')
-      .then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return res.text()
-      })
+    fetchPlaylistText('todos-paises-brasil-primeiro.m3u')
       .then(text => {
         if (!active) return
         setGlobalChannels(groupChannels(parseM3U(text), false))
@@ -306,6 +331,26 @@ export default function App() {
   useEffect(() => {
     setVisibleCount(PAGE_SIZE)
   }, [searchQuery, selectedCategory])
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!selectedChannel) return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName?.toLowerCase()
+      const isEditing = tag === 'input' || tag === 'textarea' || tag === 'select'
+
+      if (event.key === 'Escape' || (event.key === 'Backspace' && !isEditing)) {
+        if (document.fullscreenElement) return
+        event.preventDefault()
+        setSelectedChannel(null)
+        setActiveSourceIndex(0)
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [selectedChannel])
 
   const favoriteKeys = useMemo(() => new Set(favorites.map(ch => ch.key)), [favorites])
 

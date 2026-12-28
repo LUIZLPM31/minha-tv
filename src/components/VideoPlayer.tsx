@@ -9,6 +9,7 @@ import {
   Gauge,
   Heart,
   Loader2,
+  Maximize2,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -438,6 +439,26 @@ export function VideoPlayer({
     }
   }
 
+  const handleFullscreen = () => {
+    const video = videoRef.current as (HTMLVideoElement & {
+      webkitEnterFullscreen?: () => void
+    }) | null
+    if (!video) return
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {
+        // ignore
+      })
+      return
+    }
+    if (video.requestFullscreen) {
+      video.requestFullscreen().catch(() => {
+        video.webkitEnterFullscreen?.()
+      })
+    } else {
+      video.webkitEnterFullscreen?.()
+    }
+  }
+
   const handleCopy = async (key: 'channel', text: string) => {
     const ok = await copyText(text)
     if (ok) {
@@ -632,6 +653,14 @@ export function VideoPlayer({
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleFullscreen}
+                  title="Tela cheia"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl border border-stone-700 bg-stone-800/90 text-stone-300 transition-all duration-300 ease-in-out hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-rose-300 focus:outline-none focus:ring-2 focus:ring-rose-500"
+                >
+                  <Maximize2 className="h-4 w-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setRetryToken(prev => prev + 1)}

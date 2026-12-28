@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:startColor="#1c1917"
+                android:centerColor="#292524"
+                android:endColor="#4c0519"
+                android:type="linear" />
+            <size
+                android:width="320dp"
+                android:height="180dp" />
+        </shape>
+    </item>
+    <item
+        android:width="92dp"
+        android:height="92dp"
+        android:gravity="center">
+        <shape android:shape="rectangle">
+            <corners android:radius="22dp" />
+            <gradient
+                android:angle="135"
+                android:startColor="#e11d48"
+                android:endColor="#f97316"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item
+        android:width="50dp"
+        android:height="36dp"
+        android:gravity="center"
+        android:top="6dp">
+        <vector
+            android:width="50dp"
+            android:height="36dp"
+            android:viewportWidth="24"
+            android:viewportHeight="24">
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M4,7h16a2,2 0 0,1 2,2v9a2,2 0 0,1 -2,2H4a2,2 0 0,1 -2,-2V9a2,2 0 0,1 2,-2z"
+                android:strokeWidth="2"
+                android:strokeColor="#fafaf9"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round" />
+            <path
+                android:fillColor="#00000000"
+                android:pathData="M17,2l-5,5l-5,-5"
+                android:strokeWidth="2"
+                android:strokeColor="#fafaf9"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round" />
+            <path
+                android:fillColor="#fafaf9"
+                android:pathData="M10.5,11l4,2.5l-4,2.5z" />
+        </vector>
+    </item>
+</layer-list>
