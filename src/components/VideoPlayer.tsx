@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Database,
   Gauge,
   Heart,
   Loader2,
@@ -33,6 +34,16 @@ type QualityOption = {
 }
 
 const ANTI_STUTTER_KEY = 'minha-tv:anti-stutter'
+const CACHE_SECONDS_KEY = 'minha-tv:cache-seconds'
+
+const CACHE_OPTIONS = [
+  { value: 3, label: 'Rápido (3s)' },
+  { value: 15, label: 'Normal (15s)' },
+  { value: 25, label: 'Cache Alto (25s)' },
+  { value: 40, label: 'Máximo (40s)' }
+] as const
+
+const DEFAULT_CACHE_SECONDS = 15
 
 function loadAntiStutter(): boolean {
   try {
@@ -40,6 +51,41 @@ function loadAntiStutter(): boolean {
   } catch {
     return false
   }
+}
+
+function loadCacheSeconds(): number {
+  try {
+    const raw = Number(localStorage.getItem(CACHE_SECONDS_KEY))
+    if (CACHE_OPTIONS.some(opt => opt.value === raw)) {
+      return raw
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_CACHE_SECONDS
+}
+
+function getBufferedAhead(video: HTMLVideoElement): number {
+  const { buffered, currentTime } = video
+  if (!buffered || buffered.length === 0) return 0
+
+  for (let i = 0; i < buffered.length; i++) {
+    const start = buffered.start(i)
+    const end = buffered.end(i)
+    if (currentTime >= start - 0.5 && currentTime <= end + 0.1) {
+      return Math.max(0, end - Math.max(currentTime, start))
+    }
+  }
+
+  // Em streams ao vivo antes do primeiro play, currentTime pode estar em 0
+  // enquanto o buffer já cresce em outro offset do timeline.
+  if (currentTime <= 0.1) {
+    const start = buffered.start(0)
+    const end = buffered.end(0)
+    return Math.max(0, end - start)
+  }
+
+  return 0
 }
 
 type VideoPlayerProps = {
@@ -68,8 +114,22 @@ export function VideoPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const hlsRef = useRef<Hls | null>(null)
   const mpegtsRef = useRef<mpegts.Player | null>(null)
+  const forcePlayRef = useRef(false)
+  const userPausedRef = useRef(false)
+  const autoPausingRef = useRef(false)
+  const isPrebufferingRef = useRef(false)
+  const prebufferTargetRef = useRef(DEFAULT_CACHE_SECONDS)
+  const prebufferStartRef = useRef(0)
+  const maxAheadRef = useRef(0)
+  const lastGrowthAtRef = useRef(0)
+  const releasePlaybackRef = useRef<() => void>(() => {})
+
   const [status, setStatus] = useState<PlayerState>('idle')
   const [isBuffering, setIsBuffering] = useState(false)
+  const [isPrebuffering, setIsPrebuffering] = useState(false)
+  const [bufferedSeconds, setBufferedSeconds] = useState(0)
+  const [cacheSeconds, setCacheSeconds] = useState<number>(loadCacheSeconds)
+  const [prebufferTarget, setPrebufferTarget] = useState<number>(loadCacheSeconds)
   const [usingProxy, setUsingProxy] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string>('')
   const [retryToken, setRetryToken] = useState(0)
@@ -92,6 +152,14 @@ export function VideoPlayer({
       // ignore storage errors
     }
   }, [antiStutter])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CACHE_SECONDS_KEY, String(cacheSeconds))
+    } catch {
+      // ignore storage errors
+    }
+  }, [cacheSeconds])
 
   useEffect(() => {
     const video = videoRef.current
@@ -121,8 +189,14 @@ export function VideoPlayer({
     destroyPlayers()
 
     if (!channel || !video) {
+      isPrebufferingRef.current = false
+      forcePlayRef.current = false
+      userPausedRef.current = false
+      autoPausingRef.current = false
       setStatus('idle')
       setIsBuffering(false)
+      setIsPrebuffering(false)
+      setBufferedSeconds(0)
       setUsingProxy(false)
       setErrorMsg('')
       setQualityLevels([])
@@ -133,33 +207,124 @@ export function VideoPlayer({
     let cancelled = false
     let proxyAttempted = false
 
+    forcePlayRef.current = false
+    userPausedRef.current = false
+    autoPausingRef.current = false
+    isPrebufferingRef.current = false
+    prebufferTargetRef.current = cacheSeconds
+
     setStatus('loading')
     setIsBuffering(false)
+    setIsPrebuffering(false)
+    setBufferedSeconds(0)
+    setPrebufferTarget(cacheSeconds)
     setErrorMsg('')
     setQualityLevels([])
     setSelectedLevel(-1)
 
-    const handlePlaying = () => {
-      if (!cancelled) {
-        setStatus('playing')
-        setIsBuffering(false)
+    const releasePlayback = () => {
+      if (cancelled) return
+      isPrebufferingRef.current = false
+      forcePlayRef.current = false
+      setIsPrebuffering(false)
+      setIsBuffering(false)
+      setStatus('playing')
+
+      if (video.buffered && video.buffered.length > 0 && video.currentTime <= 0.1) {
+        const firstStart = video.buffered.start(0)
+        if (firstStart > 0.5) {
+          try {
+            video.currentTime = firstStart + 0.05
+          } catch {
+            // ignore seek errors before metadata stabilizes
+          }
+        }
       }
+
+      const activeMpegts = mpegtsRef.current
+      Promise.resolve(video.play())
+        .catch(() => {
+          if (activeMpegts) {
+            return Promise.resolve(activeMpegts.play()).catch(() => undefined)
+          }
+          return undefined
+        })
+        .finally(() => {
+          if (!cancelled) {
+            autoPausingRef.current = false
+          }
+        })
+    }
+
+    releasePlaybackRef.current = releasePlayback
+
+    const beginPrebuffer = (targetSeconds: number) => {
+      if (cancelled) return
+      forcePlayRef.current = false
+      prebufferTargetRef.current = targetSeconds
+      prebufferStartRef.current = Date.now()
+      maxAheadRef.current = 0
+      lastGrowthAtRef.current = Date.now()
+      isPrebufferingRef.current = true
+      autoPausingRef.current = true
+
+      try {
+        video.pause()
+      } catch {
+        // ignore pause errors
+      }
+
+      setPrebufferTarget(targetSeconds)
+      setBufferedSeconds(getBufferedAhead(video))
+      setIsBuffering(false)
+      setIsPrebuffering(true)
+    }
+
+    const handlePlaying = () => {
+      if (cancelled) return
+      if (isPrebufferingRef.current) {
+        setStatus('playing')
+        return
+      }
+      setStatus('playing')
+      setIsBuffering(false)
     }
 
     const handleTimeUpdate = () => {
-      if (!cancelled) {
+      if (!cancelled && !isPrebufferingRef.current) {
         setIsBuffering(false)
       }
     }
 
     const handleWaiting = () => {
-      if (!cancelled) {
-        setIsBuffering(true)
+      if (cancelled || isPrebufferingRef.current) return
+      const ahead = getBufferedAhead(video)
+      if (ahead < 0.6 && cacheSeconds >= 15 && !userPausedRef.current) {
+        beginPrebuffer(Math.max(8, Math.round(cacheSeconds * 0.5)))
+        return
+      }
+      setIsBuffering(true)
+    }
+
+    const handlePause = () => {
+      if (cancelled) return
+      if (!autoPausingRef.current && !isPrebufferingRef.current) {
+        userPausedRef.current = true
+      }
+    }
+
+    const handleResumePlay = () => {
+      if (cancelled) return
+      if (!isPrebufferingRef.current) {
+        userPausedRef.current = false
+        autoPausingRef.current = false
       }
     }
 
     const handleNativeError = () => {
       if (cancelled) return
+      isPrebufferingRef.current = false
+      setIsPrebuffering(false)
       setStatus('error')
       setIsBuffering(false)
       setErrorMsg(
@@ -172,6 +337,8 @@ export function VideoPlayer({
     video.addEventListener('canplay', handlePlaying)
     video.addEventListener('timeupdate', handleTimeUpdate)
     video.addEventListener('waiting', handleWaiting)
+    video.addEventListener('pause', handlePause)
+    video.addEventListener('play', handleResumePlay)
 
     const startHls = (targetUrl: string, isProxy: boolean) => {
       if (cancelled) return
@@ -182,11 +349,11 @@ export function VideoPlayer({
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
-          maxBufferLength: antiStutter ? 60 : 30,
-          maxMaxBufferLength: antiStutter ? 90 : 60,
+          liveSyncDuration: Math.max(8, cacheSeconds),
+          liveMaxLatencyDuration: Math.max(30, cacheSeconds + 30),
+          maxBufferLength: Math.max(45, cacheSeconds * 2),
+          maxMaxBufferLength: Math.max(90, cacheSeconds * 3),
           backBufferLength: 20,
-          liveSyncDurationCount: antiStutter ? 6 : 4,
-          liveMaxLatencyDurationCount: antiStutter ? 16 : 12,
           manifestLoadingTimeOut: 15000,
           levelLoadingTimeOut: 15000,
           fragLoadingTimeOut: 20000,
@@ -239,14 +406,12 @@ export function VideoPlayer({
             setSelectedLevel(-1)
           }
 
-          video
-            .play()
-            .then(() => {
-              if (!cancelled) setStatus('playing')
-            })
-            .catch(() => {
-              if (!cancelled) setStatus('playing')
-            })
+          if (cacheSeconds > 3) {
+            beginPrebuffer(cacheSeconds)
+            hls.startLoad()
+          } else {
+            releasePlayback()
+          }
         })
 
         hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -261,6 +426,8 @@ export function VideoPlayer({
             return
           }
           destroyPlayers()
+          isPrebufferingRef.current = false
+          setIsPrebuffering(false)
           setStatus('error')
           setIsBuffering(false)
           setErrorMsg(
@@ -270,14 +437,12 @@ export function VideoPlayer({
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = targetUrl
         video.addEventListener('error', handleNativeError)
-        video
-          .play()
-          .then(() => {
-            if (!cancelled) setStatus('playing')
-          })
-          .catch(() => {
-            if (!cancelled) setStatus('playing')
-          })
+        video.load()
+        if (cacheSeconds > 3) {
+          beginPrebuffer(cacheSeconds)
+        } else {
+          releasePlayback()
+        }
       } else {
         setStatus('unsupported')
         setIsBuffering(false)
@@ -310,13 +475,13 @@ export function VideoPlayer({
         {
           enableWorker: true,
           enableStashBuffer: true,
-          stashInitialSize: antiStutter ? 1536 : 512,
+          stashInitialSize: cacheSeconds >= 25 ? 1024 : cacheSeconds >= 15 ? 512 : 384,
           liveBufferLatencyChasing: false,
+          lazyLoad: false,
           autoCleanupSourceBuffer: true,
-          autoCleanupMaxBackwardDuration: antiStutter ? 30 : 20,
-          autoCleanupMinBackwardDuration: 10,
-          fixAudioTimestampGap: true,
-          lazyLoad: false
+          autoCleanupMaxBackwardDuration: 25,
+          autoCleanupMinBackwardDuration: 12,
+          fixAudioTimestampGap: true
         }
       )
       mpegtsRef.current = player
@@ -327,6 +492,8 @@ export function VideoPlayer({
       player.on(mpegts.Events.ERROR, () => {
         if (cancelled) return
         destroyPlayers()
+        isPrebufferingRef.current = false
+        setIsPrebuffering(false)
         setStatus('error')
         setIsBuffering(false)
         setErrorMsg(
@@ -334,11 +501,11 @@ export function VideoPlayer({
         )
       })
 
-      Promise.resolve(player.play()).catch(() => {
-        if (!cancelled) {
-          setStatus('playing')
-        }
-      })
+      if (cacheSeconds > 3) {
+        beginPrebuffer(cacheSeconds)
+      } else {
+        releasePlayback()
+      }
     }
 
     const isHls = isLikelyHlsUrl(channel.url)
@@ -355,19 +522,74 @@ export function VideoPlayer({
 
     return () => {
       cancelled = true
+      isPrebufferingRef.current = false
+      releasePlaybackRef.current = () => {}
       video.removeEventListener('playing', handlePlaying)
       video.removeEventListener('loadeddata', handlePlaying)
       video.removeEventListener('canplay', handlePlaying)
       video.removeEventListener('timeupdate', handleTimeUpdate)
       video.removeEventListener('waiting', handleWaiting)
+      video.removeEventListener('pause', handlePause)
+      video.removeEventListener('play', handleResumePlay)
       video.removeEventListener('error', handleNativeError)
       destroyPlayers()
     }
-  }, [channel, retryToken, antiStutter])
+  }, [channel, retryToken, antiStutter, cacheSeconds])
+
+  // Monitoramento do pré-buffer a cada 250ms enquanto guarda vídeo no cache
+  useEffect(() => {
+    if (!isPrebuffering) return
+
+    const interval = window.setInterval(() => {
+      const video = videoRef.current
+      if (!video || !isPrebufferingRef.current) return
+
+      const ahead = getBufferedAhead(video)
+      setBufferedSeconds(ahead)
+
+      const now = Date.now()
+      if (ahead > maxAheadRef.current + 0.15) {
+        maxAheadRef.current = ahead
+        lastGrowthAtRef.current = now
+      }
+
+      const target = prebufferTargetRef.current
+      const reachedTarget = ahead >= target
+      const stalledWithEnoughBuffer = ahead >= 2 && now - lastGrowthAtRef.current >= 4500
+      const hitMaxWait = ahead >= 1.5 && now - prebufferStartRef.current >= Math.min(45000, target * 2200)
+
+      if (forcePlayRef.current || reachedTarget || stalledWithEnoughBuffer || hitMaxWait) {
+        window.clearInterval(interval)
+        releasePlaybackRef.current()
+      }
+    }, 250)
+
+    return () => {
+      window.clearInterval(interval)
+    }
+  }, [isPrebuffering, prebufferTarget])
+
+  // Atualização contínua do medidor de cache ao vivo durante reprodução
+  useEffect(() => {
+    if (!channel || status !== 'playing' || isPrebuffering) return
+
+    const updateBuffer = () => {
+      const video = videoRef.current
+      if (!video) return
+      setBufferedSeconds(getBufferedAhead(video))
+    }
+
+    updateBuffer()
+    const interval = window.setInterval(updateBuffer, 500)
+
+    return () => {
+      window.clearInterval(interval)
+    }
+  }, [channel, status, isPrebuffering])
 
   // Watchdog suave para destravar pausas em streams ao vivo (MPEG-TS / HLS)
   useEffect(() => {
-    if (!channel || status !== 'playing') return
+    if (!channel || status !== 'playing' || isPrebuffering) return
 
     let lastTime = videoRef.current?.currentTime ?? 0
     let stuckSince: number | null = null
@@ -375,7 +597,7 @@ export function VideoPlayer({
 
     const interval = window.setInterval(() => {
       const video = videoRef.current
-      if (!video || video.paused) {
+      if (!video || video.paused || isPrebufferingRef.current) {
         lastTime = video?.currentTime ?? 0
         stuckSince = null
         jumpedBuffer = false
@@ -422,7 +644,13 @@ export function VideoPlayer({
     return () => {
       window.clearInterval(interval)
     }
-  }, [channel, status, retryToken])
+  }, [channel, status, retryToken, isPrebuffering])
+
+  const handleWatchNow = () => {
+    forcePlayRef.current = true
+    userPausedRef.current = false
+    releasePlaybackRef.current()
+  }
 
   const handleQualityChange = (value: string) => {
     const levelIndex = Number(value)
@@ -491,13 +719,12 @@ export function VideoPlayer({
             ref={videoRef}
             controls
             playsInline
-            autoPlay
             className={`h-full w-full object-contain transition-opacity duration-300 ${
               channel && (status === 'playing' || status === 'loading') ? 'opacity-100' : 'opacity-0'
             }`}
           />
 
-          {channel && status === 'playing' && isBuffering && (
+          {channel && status === 'playing' && isBuffering && !isPrebuffering && (
             <div className="pointer-events-none absolute top-3 left-3 inline-flex items-center gap-2 rounded-full border border-stone-700/80 bg-stone-900/85 px-3 py-1 text-xs font-medium text-stone-100 shadow-lg backdrop-blur-sm">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
               Carregando buffer...
@@ -512,12 +739,49 @@ export function VideoPlayer({
             </div>
           )}
 
-          {channel && status === 'loading' && (
+          {channel && status === 'loading' && !isPrebuffering && (
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-stone-950/75 text-stone-100 backdrop-blur-[2px]">
               <Loader2 className="h-9 w-9 animate-spin text-rose-500" />
               <p className="mt-3 text-sm font-medium text-stone-200">
                 {usingProxy ? 'Conectando via proxy seguro...' : 'Conectando ao sinal...'}
               </p>
+            </div>
+          )}
+
+          {channel && isPrebuffering && status !== 'error' && status !== 'unsupported' && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-stone-950/75 px-5 py-4 text-center text-stone-100 backdrop-blur-sm">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-600/20 text-rose-400 ring-1 ring-rose-500/35">
+                <Database className="h-6 w-6 animate-pulse" />
+              </div>
+              <h3 className="mt-3 text-base font-bold text-stone-50 sm:text-lg">
+                Guardando vídeo no cache...
+              </h3>
+              <p className="mt-1 text-xs font-medium text-stone-300 sm:text-sm">
+                {Math.floor(bufferedSeconds)}s / {prebufferTarget}s
+              </p>
+              <div className="mt-3 h-2 w-full max-w-xs overflow-hidden rounded-full bg-stone-800/90 ring-1 ring-stone-700/70">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-rose-600 to-amber-500 transition-all duration-300 ease-in-out"
+                  style={{
+                    width: `${Math.min(100, Math.round((bufferedSeconds / Math.max(1, prebufferTarget)) * 100))}%`
+                  }}
+                />
+              </div>
+              <p className="mt-2 max-w-sm text-[11px] text-stone-400 sm:text-xs">
+                O vídeo atrasa alguns segundos do ao vivo para rodar liso sem travar.
+              </p>
+              <button
+                type="button"
+                onClick={handleWatchNow}
+                className={`mt-4 inline-flex items-center gap-2 rounded-full px-5 py-2 text-xs font-semibold transition-all duration-300 ease-in-out focus:outline-none focus:ring-2 focus:ring-rose-500 sm:text-sm ${
+                  bufferedSeconds >= 1
+                    ? 'bg-rose-600 text-stone-50 shadow-lg shadow-rose-950/60 hover:-translate-y-0.5 hover:bg-rose-700'
+                    : 'border border-stone-600 bg-stone-800/90 text-stone-200 hover:border-rose-500/60 hover:bg-stone-700'
+                }`}
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Assistir agora
+              </button>
             </div>
           )}
 
@@ -635,6 +899,20 @@ export function VideoPlayer({
                         AO VIVO
                       </span>
                     )}
+                    {(status === 'playing' || isPrebuffering) && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ring-1 ${
+                          bufferedSeconds >= 6
+                            ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+                            : bufferedSeconds >= 2
+                              ? 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
+                              : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+                        }`}
+                      >
+                        <Database className="h-3 w-3" />
+                        Cache: {Math.floor(bufferedSeconds)}s
+                      </span>
+                    )}
                     {usingProxy && (
                       <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
                         Via Proxy
@@ -696,7 +974,7 @@ export function VideoPlayer({
               </div>
             </div>
 
-            {/* Opção 1 / Opção 2 / Opção 3 + Controles Anti-trava e Qualidade */}
+            {/* Opção 1 / Opção 2 / Opção 3 + Controles de Cache, Menor qualidade e Qualidade */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-800 pt-3">
               {sources.length > 1 ? (
                 <div className="flex flex-wrap items-center gap-2">
@@ -732,6 +1010,22 @@ export function VideoPlayer({
               )}
 
               <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 rounded-full border border-stone-700 bg-stone-800/90 px-3 py-1 text-xs font-medium text-stone-200 transition-all duration-300 ease-in-out focus-within:border-amber-500/60 focus-within:ring-2 focus-within:ring-amber-500/20">
+                  <Database className="h-3.5 w-3.5 text-amber-400" />
+                  <span className="sr-only">Tamanho do cache</span>
+                  <select
+                    value={cacheSeconds}
+                    onChange={event => setCacheSeconds(Number(event.target.value))}
+                    className="bg-stone-800 py-0.5 text-xs font-semibold text-stone-100 focus:outline-none"
+                  >
+                    {CACHE_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
                 <button
                   type="button"
                   onClick={() => setAntiStutter(prev => !prev)}
@@ -742,10 +1036,10 @@ export function VideoPlayer({
                   }`}
                 >
                   <Gauge className="h-3.5 w-3.5" />
-                  Anti-trava {antiStutter ? 'ativo' : ''}
+                  Menor qualidade {antiStutter ? 'ativo' : ''}
                 </button>
 
-                {qualityLevels.length > 1 ? (
+                {qualityLevels.length > 1 && (
                   <label className="inline-flex items-center gap-1.5 rounded-full border border-stone-700 bg-stone-800/90 px-3 py-1 text-xs font-medium text-stone-200 transition-all duration-300 ease-in-out focus-within:border-rose-500/60 focus-within:ring-2 focus-within:ring-rose-500/20">
                     <SlidersHorizontal className="h-3.5 w-3.5 text-stone-400" />
                     <span className="sr-only">Qualidade de vídeo</span>
@@ -762,12 +1056,6 @@ export function VideoPlayer({
                       ))}
                     </select>
                   </label>
-                ) : (
-                  antiStutter && (
-                    <span className="rounded-full bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 ring-1 ring-amber-500/30">
-                      Buffer 3x
-                    </span>
-                  )
                 )}
               </div>
             </div>
